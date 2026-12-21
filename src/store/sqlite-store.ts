@@ -487,7 +487,7 @@ export class SqliteMemoryStore implements MemoryStore {
     const snapshot = this.db.transaction(() => {
       const hidden = q.includeSuperseded ? new Set<string>() : this.outdatedQueueEvents();
       return {
-        entries: this.allEntries(),
+        entries: this.readableEntries(),
         edges: this.allEdges(),
         hidden,
         lexical: this.metaLexical(q.task, q.includeSuperseded, hidden)
@@ -885,30 +885,38 @@ export class SqliteMemoryStore implements MemoryStore {
 
   relate(fromId: string, toId: string, kind: EdgeKind): Edge {
     const parsedKind = EdgeKindSchema.parse(kind);
-    return this.db.transaction(() => {
-      if (this.get(fromId) === null) throw new Error(`cannot relate from ${fromId}: no such entry`);
-      const target = this.get(toId);
-      if (target === null) throw new Error(`cannot relate to ${toId}: no such entry`);
-      const now = nowIso();
-      if (parsedKind === 'supersedes') {
-        const seen = new Set<string>();
-        for (
-          let id: string | null = fromId;
-          id && !seen.has(id);
-          id = this.get(id)?.supersededBy ?? null
-        ) {
-          if (id === toId)
-            throw new Error(`cannot supersede ${toId}: it already replaces ${fromId}`);
-          seen.add(id);
+    // Immediate, so a busy database waits instead of failing when the read becomes a write.
+    return this.db
+      .transaction(() => {
+        if (this.get(fromId) === null)
+          throw new Error(`cannot relate from ${fromId}: no such entry`);
+        const target = this.get(toId);
+        if (target === null) throw new Error(`cannot relate to ${toId}: no such entry`);
+        const now = nowIso();
+        if (parsedKind === 'supersedes') {
+          if (target.scope === QUEUE_SCOPE)
+            throw new Error('cannot supersede a task event: append a new event instead');
+          const seen = new Set<string>();
+          for (
+            let id: string | null = fromId;
+            id && !seen.has(id);
+            id = this.get(id)?.supersededBy ?? null
+          ) {
+            if (id === toId)
+              throw new Error(
+                `cannot supersede ${toId}: it already replaces ${fromId}. To reverse that, write a new entry with supersedes set to ${toId}.`
+              );
+            seen.add(id);
+          }
+          // Same effect as a write with `supersedes`. The first replacement stays the pointer.
+          if (target.supersededBy === null || this.get(target.supersededBy) === null)
+            this.db
+              .prepare('UPDATE entries SET superseded_by = ?, updated_at = ? WHERE id = ?')
+              .run(fromId, now, toId);
         }
-        // Same effect as a write with `supersedes`. The first replacement stays the pointer.
-        if (target.supersededBy === null)
-          this.db
-            .prepare('UPDATE entries SET superseded_by = ?, updated_at = ? WHERE id = ?')
-            .run(fromId, now, toId);
-      }
-      return this.putEdge({ fromId, toId, kind: parsedKind, createdAt: now });
-    })();
+        return this.putEdge({ fromId, toId, kind: parsedKind, createdAt: now });
+      })
+      .immediate();
   }
 
   /** Inserts the edge, or hands back the one that is already there. */
@@ -1022,6 +1030,21 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   // --- Portability ----------------------------------------------------------
+
+  /** Recall skips a row that breaks the schema, so one bad row cannot stop every recall. */
+  private readableEntries(): Entry[] {
+    const rows = this.db
+      .prepare(`SELECT ${ENTRY_COLUMNS} FROM entries e ORDER BY e.id ASC`)
+      .all() as EntryRow[];
+    return rows.flatMap((row) => {
+      try {
+        return [rowToEntry(row)];
+      } catch {
+        process.stderr.write(`Recall skipped an unreadable entry: ${row.id}\n`);
+        return [];
+      }
+    });
+  }
 
   /** Ordered by id, which is ordered by time, so two exports of one store match. */
   allEntries(): Entry[] {

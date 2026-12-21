@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +41,9 @@ test('old wording leads to the entry at the end of the replacement chain', () =>
     const third = add(s, 'animal location', 'It moved to the reef.', second);
     const ids = (await recall(s, 'walrus harbor')).map((h) => h.entry.id);
     assert.equal(ids[0], third);
+    assert.match((await recall(s, 'walrus harbor'))[0]!.why, /replaced-text/);
+    for (const strategy of ['lexical', 'fusion', 'concept', 'information'])
+      assert.equal((await recall(s, 'walrus harbor', { strategy }))[0]!.entry.id, third, strategy);
     assert.ok(!ids.includes(first) && !ids.includes(second));
     const history = await recall(s, 'walrus harbor', { includeSuperseded: true });
     assert.ok(history.some((h) => h.entry.id === first));
@@ -98,4 +103,60 @@ test('one long title and source from the queue app does not stop recall', () =>
     assert.ok((await recall(s, 'walrus')).some((h) => h.entry.id === id));
     assert.equal(s.allEntries().length, 2);
     assert.throws(() => add(s, 'x'.repeat(301), 'b'), 'writes keep the short limit');
+  }));
+
+test('an identifier with one direct match keeps the exact route', () =>
+  using(async (s) => {
+    const direct = add(s, 'part jx-4412', 'The part.');
+    for (let i = 0; i < 8; i++) add(s, `current ${i}`, 'text', add(s, `was jx-4412 ${i}`, 'text'));
+    const hits = await recall(s, 'jx-4412');
+    assert.equal(hits[0]!.entry.id, direct);
+    assert.ok(hits.every((h) => /^fts5/.test(h.why) && !/concept|hdc/.test(h.why)));
+  }));
+
+test('a broken chain, an unreadable row and a task event are handled', () =>
+  using(async (s) => {
+    const now = add(s, 'new walrus', 'new');
+    const old = s.get(add(s, 'old giraffe', 'old'))!;
+    const lost = 'mem_' + '0'.repeat(26);
+    s.upsertEntry({ ...old, supersededBy: lost, updatedAt: '2999-01-01T00:00:00.000Z' });
+    assert.deepEqual(await recall(s, 'giraffe'), []);
+    s.relate(now, old.id, 'supersedes');
+    assert.equal(s.get(old.id)!.supersededBy, now, 'a dead pointer is repaired');
+    assert.equal((await recall(s, 'giraffe'))[0]!.entry.id, now);
+
+    const db = (s as unknown as { db: { prepare(q: string): { run(...a: unknown[]): void } } }).db;
+    const bad = add(s, 'bad walrus', 'bad');
+    db.prepare('UPDATE entries SET title = ? WHERE id = ?').run('x'.repeat(5000), bad);
+    assert.ok((await recall(s, 'walrus')).some((h) => h.entry.id === now));
+    assert.throws(() => s.allEntries(), 'an export does not lose the row silently');
+    db.prepare('UPDATE entries SET title = ?, scope = ? WHERE id = ?').run(
+      'task',
+      'operator/queue',
+      bad
+    );
+    assert.throws(() => s.relate(now, bad, 'supersedes'), /task event/);
+  }));
+
+test('relate waits for another writer', () =>
+  using(async (s) => {
+    const a = add(s, 'a', 'a');
+    const b = add(s, 'b', 'b');
+    const db = (s as unknown as { db: { name: string; pragma(q: string, o: object): unknown } }).db;
+    assert.ok(Number(db.pragma('busy_timeout', { simple: true })) >= 1000, 'control');
+    const holder = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const D=require('better-sqlite3');const d=new D(process.argv[1]);d.exec('BEGIN IMMEDIATE');process.stdout.write('held');setTimeout(()=>{d.exec('COMMIT');d.close()},600)`,
+        db.name
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] }
+    );
+    const done = once(holder, 'exit');
+    await once(holder.stdout, 'data');
+    const start = performance.now();
+    s.relate(a, b, 'refers_to');
+    assert.ok(performance.now() - start > 200, 'it waited');
+    await done;
   }));

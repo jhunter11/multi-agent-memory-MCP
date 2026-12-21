@@ -227,11 +227,18 @@ export class MetaIndex {
       if (current === e.id) raw.set(e.id, fields);
       else replaced.push([current, fields]);
     }
+    const directMatches = [...raw.values()].filter((f) => f[0]! > 0).length;
     // Old wording leads to the current entry. Only text evidence passes on, not scope evidence.
+    const inherited = new Set<string>();
     for (const [id, fields] of replaced) {
       const own = raw.get(id);
       if (own)
-        for (let i = 0; i < 3; i++) own[i] = Math.max(own[i]!, REPLACED_EVIDENCE * fields[i]!);
+        for (let i = 0; i < 3; i++) {
+          const passed = REPLACED_EVIDENCE * fields[i]!;
+          if (passed <= own[i]!) continue;
+          own[i] = passed;
+          inherited.add(`${i} ${id}`);
+        }
     }
     const proximity = (id: string) => {
       const scope = this.byId.get(id)!.scope;
@@ -244,7 +251,7 @@ export class MetaIndex {
           .map(([id, f]) => ({
             id,
             score: (f[field] ?? 0) * trustWeight(this.byId.get(id)!.trust) * proximity(id),
-            via: [label],
+            via: inherited.has(`${field} ${id}`) ? [label, 'replaced-text'] : [label],
             path: [id],
             pathTrust: this.byId.get(id)!.trust
           }))
@@ -280,8 +287,9 @@ export class MetaIndex {
         }))
         .filter((h) => h.score > 0)
     );
-    const exactIdentifier =
-      ts.length === 1 && /\d/u.test(ts[0]!) && fts.length > 0 && fts.length <= 8;
+    // Direct matches decide. Old wording counts only when nothing else matches.
+    const matches = directMatches || fts.length;
+    const exactIdentifier = ts.length === 1 && /\d/u.test(ts[0]!) && matches > 0 && matches <= 8;
     const ranked =
       q.strategy === 'fusion'
         ? fusion
