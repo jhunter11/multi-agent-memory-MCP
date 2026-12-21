@@ -37,9 +37,9 @@ The least trusted record in a path limits the path weight. Cycles cannot repeat 
 
 ## Task queue events
 
-The scope `operator/queue` can hold `global-memory-queue/v1` task events. Recall hides earlier events of each task. It follows the `previousEventId` links. Receipt order decides only between conflicting successors.
+The scope `operator/queue` can hold `global-memory-queue/v1` task events. Recall hides earlier events of each task. It follows the `previousEventId` links. Receipt order decides when two events compete for the same place or share an event ID.
 
-Recall hides an event only when a later valid event of the same task replaced it. Malformed events, conflicts, events with a missing predecessor, and repeated receipts of the current event stay visible. Graph links to an earlier event do not lead to the current one. If an event is not valid JSON, recall hides nothing for the task it names. Set `includeSuperseded` to true to see earlier events, except with the `legacy` strategy.
+Recall hides an event only when a later valid event of the same task replaced it. Malformed events, conflicts, events with a missing predecessor, and repeated receipts of the current event stay visible. Graph links to an earlier event do not lead to the current one. If an event has unusual JSON or unknown fields, recall hides nothing for any task or event ID that appears in its text. Set `includeSuperseded` to true to see earlier events, except with the `legacy` strategy.
 
 This filter never writes. `memory_search`, `memory_read`, and exports still return the full history.
 

@@ -206,6 +206,58 @@ test('a task with an unreadable event is left alone', () => {
   assert.deepEqual(hidden([...rows, ...other, row(5, 5, raw)]), [qid(3)]);
 });
 
+test('an uncertain event also protects the event IDs it may have claimed', () => {
+  const rows = [row(1, 1, event('a', 1, null)), row(3, 3, event('a', 2, 1))];
+  const claim = JSON.stringify({ ...event('b', 1, null), eventId: 'a-e2' });
+  const raw = claim.replace('Synthetic', 'Syn\nthetic');
+  assert.deepEqual(hidden(rows), [qid(1)], 'control');
+  assert.deepEqual(hidden([...rows, row(2, 2, raw)]), []);
+  assert.deepEqual(hidden([...rows, row(2, 2, raw.replace('a-e2', '\\u0061-e2'))]), [], 'escaped');
+  assert.deepEqual(hidden([...rows, row(2, 2, 'Handoff: a and a-e2 are done')]), [qid(1)], 'prose');
+});
+
+test('JSON that only one reader accepts hides nothing', () => {
+  const next = JSON.stringify(event('a', 2, 1));
+  const add = (field: string) => next.replace('"note"', field + ',"note"');
+  for (const body of [
+    add('"extra":' + '['.repeat(120) + ']'.repeat(120)),
+    add('"extra":1e999'),
+    add('"note":1e999'),
+    add('"__type":"x"')
+  ])
+    assert.deepEqual(
+      hidden([row(1, 1, event('a', 1, null)), row(2, 2, body)]),
+      [],
+      body.slice(-90)
+    );
+});
+
+test('long inner whitespace stays fast', () => {
+  const slow = event('a', 1, null, { note: 'x' + ' '.repeat(63_000) + 'x' });
+  const start = performance.now();
+  hidden([row(1, 1, slow)]);
+  assert.ok(performance.now() - start < 500);
+});
+
+test('scheduled events count, and optional fields compare as the app does', () => {
+  const root = event('a', 1, null);
+  for (const extra of [{ dueDate: '2026-02-28' }, { scheduledFor: '2026-02-01T10:00:00-05:00' }])
+    assert.deepEqual(
+      hidden([row(1, 1, root), row(2, 2, event('a', 2, 1, { status: 'scheduled', ...extra }))]),
+      [qid(1)]
+    );
+  const chain = [row(1, 1, root), row(2, 2, event('a', 2, 1))];
+  for (const same of [
+    { dueDate: '' },
+    { scheduledFor: '' },
+    { previousEventId: '' },
+    { title: ` ${root.title} ` }
+  ])
+    assert.deepEqual(hidden([...chain, row(3, 3, { ...root, ...same })]), [qid(1), qid(3)]);
+  const moved = { ...root, occurredAt: '2026-01-01T01:00:00+01:00' };
+  assert.deepEqual(hidden([...chain, row(3, 3, moved)]), [qid(1)], 'other offset is a conflict');
+});
+
 test('repeated receipts follow the first copy unless they conflict', () => {
   const chain = [row(1, 1, event('a', 1, null)), row(2, 2, event('a', 2, 1))];
   assert.deepEqual(hidden([...chain, row(3, 3, event('a', 1, null))]), [qid(1), qid(3)]);
@@ -304,5 +356,11 @@ test('the memory tools hide earlier events in recall and keep them in history', 
     }
     assert.ok((await call('memory_search', { query: ask.task })).includes(qid(1)));
     assert.ok((await call('memory_read', { id: qid(1) })).includes(qid(1)));
-    assert.equal(s.allEntries().length, 2, 'exports read every entry');
+    assert.equal(s.allEntries().length, 2, 'the reader behind exports keeps every entry');
+    const old = await call('memory_recall', {
+      ...base,
+      strategy: 'legacy',
+      includeSuperseded: true
+    });
+    assert.ok(!old.includes(qid(1)), 'legacy ignores includeSuperseded');
   }));

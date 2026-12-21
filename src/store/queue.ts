@@ -1,5 +1,3 @@
-import { EntryIdSchema } from '../contracts.js';
-
 /**
  * Finds earlier events of tasks in the shared operator queue.
  *
@@ -16,9 +14,23 @@ const STATES = new Set(['pending', 'scheduled', 'completed', 'disregarded']);
 const IDENTITY = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/;
 const TIMESTAMP =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+const KEYS = new Set(
+  'schema taskId eventId previousEventId title project details status scheduledFor actor source note occurredAt dueDate'.split(
+    ' '
+  )
+);
+const STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
 /** The characters .NET trims. JavaScript trims a slightly different set. */
-const EDGE_SPACE =
-  /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+const SPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+/** Two loops, because a trimming pattern is quadratic on long inner whitespace. */
+function trim(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && SPACE.test(text[start]!)) start++;
+  while (end > start && SPACE.test(text[end - 1]!)) end--;
+  return text.slice(start, end);
+}
 
 export interface QueueRow {
   id: string;
@@ -48,7 +60,7 @@ function field(
 ): string | null {
   const raw = data[key] ?? '';
   if (typeof raw !== 'string') return null;
-  const value = raw.replace(EDGE_SPACE, '');
+  const value = trim(raw);
   if ((!optional && !value) || value.length > maximum || value.includes('\0')) return null;
   return value;
 }
@@ -78,19 +90,33 @@ function timestamp(data: Record<string, unknown>, key: string, optional = false)
   return `${m[1]}.${(m[2] ?? '').padEnd(7, '0')}${zone}`;
 }
 
-/** Accepts the events the desktop app accepts. Rejected events return null. */
-function parseEvent(row: QueueRow): QueueEvent | 'unreadable' | null {
-  // The app's JSON reader can turn this form into a date, so its result is uncertain here.
-  if (row.body.includes('\\/Date(')) return 'unreadable';
-  let data: Record<string, unknown>;
+/**
+ * Reads a body only if this reader and the app's must agree on it: one flat
+ * object with known keys, and only text or null values. Otherwise it returns
+ * null, because the app may accept what JSON.parse rejects, or the reverse.
+ */
+function readPlain(body: string): Record<string, unknown> | null {
+  if (body.includes('\\/Date(')) return null;
   try {
-    const value: unknown = JSON.parse(row.body);
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-    data = value as Record<string, unknown>;
+    const value: unknown = JSON.parse(body);
+    if (!/^\s*\{(?:null|[\s:,])*\}\s*$/.test(body.replace(STRING, ''))) return null;
+    const data = value as Record<string, unknown>;
+    return Object.keys(data).every((key) => KEYS.has(key)) ? data : null;
   } catch {
-    // The app's JSON reader is more lenient, so it may still have applied this event.
-    return 'unreadable';
+    return null;
   }
+}
+
+/** Every identifier-like word in a body, with escaped characters decoded. */
+const words = (body: string): string[] =>
+  body
+    .replace(/\\(?:u([0-9a-fA-F]{4})|[^])/g, (_, code?: string) =>
+      code ? String.fromCharCode(parseInt(code, 16)) : ' '
+    )
+    .match(/[a-zA-Z0-9_.:-]+/g) ?? [];
+
+/** Accepts the events the desktop app accepts. Rejected events return null. */
+function parseEvent(row: QueueRow, data: Record<string, unknown>): QueueEvent | null {
   if (data['schema'] !== QUEUE_SCHEMA) return null;
   const status = field(data, 'status', 20);
   const scheduled = timestamp(data, 'scheduledFor', true);
@@ -138,13 +164,15 @@ export function outdatedQueueEvents(rows: readonly QueueRow[]): Set<string> {
   const repeats: { entryId: string; first: QueueEvent }[] = [];
   const tasks = new Map<string, QueueEvent[]>();
   for (const row of [...rows].sort(byReceipt)) {
-    if (!EntryIdSchema.safeParse(row.id).success) continue;
-    const event = parseEvent(row);
-    if (!event) continue;
-    if (event === 'unreadable') {
-      for (const word of row.body.match(/[a-zA-Z0-9_.:-]+/g) ?? []) uncertain.add(word);
+    // The app needs an object, so it never applies any other text.
+    if (!trim(row.body).startsWith('{')) continue;
+    const data = readPlain(row.body);
+    if (!data) {
+      for (const word of words(row.body)) uncertain.add(word);
       continue;
     }
+    const event = parseEvent(row, data);
+    if (!event) continue;
     const first = seen.get(event.eventId);
     if (first) {
       // Only the first receipt counts. A repeat with other content is a conflict: keep it visible.
@@ -158,8 +186,8 @@ export function outdatedQueueEvents(rows: readonly QueueRow[]): Set<string> {
   }
   const outdated = new Set<string>();
   for (const [taskId, events] of tasks) {
-    // An event that cannot be read may be the current one. Leave its whole task visible.
-    if (uncertain.has(taskId)) continue;
+    // An uncertain event may be the current one, or may have claimed an event ID first.
+    if (uncertain.has(taskId) || events.some((event) => uncertain.has(event.eventId))) continue;
     // Repeated passes match the app when clocks disagree with the event links.
     let pending = events;
     let head: QueueEvent | undefined;

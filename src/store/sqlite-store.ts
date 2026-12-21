@@ -693,7 +693,12 @@ export class SqliteMemoryStore implements MemoryStore {
     });
   }
 
-  recall(input: RecallArgs): ReturnType<SqliteMemoryStore['legacyRecall']> {
+  recall(input: RecallArgs): {
+    hits: SearchHit[];
+    usedBytes: number;
+    maxHops: 0 | 1 | 2;
+    graphDecay: number;
+  } {
     // One transaction, so the hidden events and the ranked rows come from one snapshot.
     return this.db.transaction(() => this.legacyRecall(input))();
   }

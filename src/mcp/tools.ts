@@ -386,7 +386,7 @@ const recallTool = defineTool({
       strategy:
         'Auto uses the database setting or meta. Alternatives: fusion, concept, lexical, information, legacy.',
       includeSuperseded:
-        'Include replaced records and earlier task-queue events as explicit history. Default false.',
+        'Include replaced records and earlier task-queue events as explicit history. Default false. The legacy strategy ignores this.',
       budgetBytes:
         'UTF-8 byte ceiling for the v2 JSON evidence packet. Default 32000. Transport overhead is separate.'
     }),
