@@ -107,10 +107,13 @@ function readPlain(body: string): Record<string, unknown> | null {
   }
 }
 
-/** Every identifier-like word in a body, with escaped characters decoded. */
+/**
+ * Every identifier-like word in a body, with escaped characters decoded. The
+ * app also accepts spaces or trailing NULs among the four characters after \u.
+ */
 const words = (body: string): string[] =>
   body
-    .replace(/\\(?:u([0-9a-fA-F]{4})|[^])/g, (_, code?: string) =>
+    .replace(/\\(?:u([0-9a-fA-F\0\t-\r ]{4})|[^])/g, (_, code?: string) =>
       code ? String.fromCharCode(parseInt(code, 16)) : ' '
     )
     .match(/[a-zA-Z0-9_.:-]+/g) ?? [];

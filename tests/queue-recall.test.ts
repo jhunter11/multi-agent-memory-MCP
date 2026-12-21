@@ -212,7 +212,29 @@ test('an uncertain event also protects the event IDs it may have claimed', () =>
   const raw = claim.replace('Synthetic', 'Syn\nthetic');
   assert.deepEqual(hidden(rows), [qid(1)], 'control');
   assert.deepEqual(hidden([...rows, row(2, 2, raw)]), []);
-  assert.deepEqual(hidden([...rows, row(2, 2, raw.replace('a-e2', '\\u0061-e2'))]), [], 'escaped');
+  // The app reads every one of these spellings as a-e2.
+  for (const id of [
+    '\\u0061-e2',
+    '\\u  61-e2',
+    '\\u61  -e2',
+    '\\u 61 -e2',
+    '\\u\t\t61-e2',
+    '\\u61\0\0-e2',
+    'a\\u002de2',
+    ' a-e2',
+    '\\ta-e2\\n'
+  ])
+    assert.deepEqual(hidden([...rows, row(2, 2, raw.replace('a-e2', id))]), [], JSON.stringify(id));
+  assert.deepEqual(hidden([...rows, row(2, 2, claim.replace('"a-e2"', "'a-e2'"))]), [], 'quotes');
+  assert.deepEqual(hidden([...rows, row(9, 9, raw)]), [], 'arrives later');
+  assert.deepEqual(hidden([...rows, row(2, 2, claim)]), [], 'a readable claim is a conflict');
+  const longer = [...rows, row(4, 4, event('a', 3, 2)), row(5, 5, event('c', 1, null))];
+  const other = [...longer, row(6, 6, event('c', 2, 1))];
+  assert.deepEqual(hidden(other), [qid(1), qid(3), qid(5)], 'control');
+  for (const id of ['a-e1', 'a-e2', 'a-e3'])
+    assert.deepEqual(hidden([...other, row(2, 2, raw.replace('a-e2', id))]), [qid(5)], id);
+  const two = [row(2, 2, raw), row(7, 7, raw.replace('a-e2', 'c-e2'))];
+  assert.deepEqual(hidden([...other, ...two]), [], 'two damaged events');
   assert.deepEqual(hidden([...rows, row(2, 2, 'Handoff: a and a-e2 are done')]), [qid(1)], 'prose');
 });
 
