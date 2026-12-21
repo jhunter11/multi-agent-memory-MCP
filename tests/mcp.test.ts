@@ -45,6 +45,7 @@ const EXPECTED_TOOLS = [
   'memory_export',
   'memory_feedback',
   'memory_neighbors',
+  'memory_read',
   'memory_recall',
   'memory_reflect',
   'memory_relate',
@@ -53,7 +54,13 @@ const EXPECTED_TOOLS = [
   'memory_write'
 ];
 
-const READ_ONLY_TOOLS = ['memory_search', 'memory_recall', 'memory_neighbors', 'memory_stats'];
+const READ_ONLY_TOOLS = [
+  'memory_search',
+  'memory_recall',
+  'memory_read',
+  'memory_neighbors',
+  'memory_stats'
+];
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -210,6 +217,7 @@ test('recall reports the budget it used and never exceeds it', async () => {
 
   const budget = 2_000;
   const result = await harness.call('memory_recall', {
+    view: 'full',
     task: 'decide how to sync memory between two machines',
     entryScope: 'agency/engineering',
     budgetBytes: budget
@@ -228,6 +236,7 @@ test('recall reports the budget it used and never exceeds it', async () => {
 test('recall on an empty store says so rather than failing', async () => {
   const harness = openHarness();
   const result = await harness.call('memory_recall', {
+    view: 'full',
     task: 'anything at all',
     entryScope: 'agency'
   });

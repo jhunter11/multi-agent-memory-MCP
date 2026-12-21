@@ -58,7 +58,7 @@ Supported clients are `claude-code`, `codex`, and `opencode`. Add `--write --rep
 
 ## Verify the upgrade
 
-Call `memory_stats` and compare record counts with your earlier counts. Call `memory_recall` with a familiar question. Check that the packet has schema `agent-evidence/v2` and the expected source records.
+Call `memory_stats` and compare record counts with your earlier counts. Call `memory_recall` with a familiar question and `view: "full"`. Check that the packet has schema `agent-evidence/v2` and the expected source records.
 
 When vectors are enabled, `vectorStatus` starts with `local-minilm:384`. A fallback status means the vector model did not run. Inspect server stderr for the cause.
 

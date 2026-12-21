@@ -216,6 +216,11 @@ export type ImportResult = z.infer<typeof ImportResultSchema>;
 
 /** Implemented by `src/store`. The MCP layer talks only to this. */
 export interface MemoryStore {
+  recallBrief?(
+    input: RecallInput,
+    limit: number,
+    previewChars: number
+  ): Promise<ReturnType<typeof import('./store/compact.js').compactPacket>>;
   recallMeta?(input: RecallInput): Promise<import('./store/meta.js').MetaPacket>;
   write(input: WriteEntryInput): Entry;
   get(id: string): Entry | null;

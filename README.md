@@ -144,7 +144,8 @@ Scopes are organization and ranking labels. They are not access-control boundari
 | ------------------ | -------------------------------------------------- |
 | `memory_write`     | Store a fact, decision, observation, or procedure. |
 | `memory_search`    | Run lexical search with filters.                   |
-| `memory_recall`    | Build bounded task context with graph expansion.   |
+| `memory_recall`    | Return compact previews with record IDs.           |
+| `memory_read`      | Fetch a bounded detail page by record ID.          |
 | `memory_relate`    | Add a typed edge between records.                  |
 | `memory_neighbors` | Inspect linked records and edge direction.         |
 | `memory_feedback`  | Adjust trust without deleting history.             |
@@ -152,7 +153,10 @@ Scopes are organization and ranking labels. They are not access-control boundari
 | `memory_export`    | Write a confined JSONL snapshot.                   |
 | `memory_stats`     | Show record, edge, feedback, and scope counts.     |
 
-Meta recall returns the same JSON packet as text and structured content. Other tools return short text and structured content. The server supports both MCP protocol eras already tested by this project.
+Compact recall and detail reads return one JSON text block. Full recall retains text and structured content.
+Use `view: "full"` for clients that require the original evidence format.
+See [compact recall controls and measurements](docs/token-efficiency.md).
+The server supports both MCP protocol eras already tested by this project.
 
 ## TypeScript API
 

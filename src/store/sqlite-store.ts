@@ -24,6 +24,7 @@ import type {
 import { newEntryId, newFeedbackId } from './id.js';
 import { MetaIndex, digest, terms, type MetaPacket, type VectorInput } from './meta.js';
 import { LocalVectors, readMetaSettings } from './vectors.js';
+import { compactPacket } from './compact.js';
 import {
   applySchema,
   FTS_WEIGHT_BODY,
@@ -459,6 +460,24 @@ export class SqliteMemoryStore implements MemoryStore {
 
   /** A coherent SQLite snapshot, followed by local inference and evidence packing. */
   async recallMeta(input: RecallArgs): Promise<MetaPacket> {
+    const { q, index, hits, vectorStatus } = await this.rankedRecall(input);
+    return index.pack(q, hits, vectorStatus);
+  }
+
+  async recallBrief(input: RecallArgs, limit: number, previewChars: number) {
+    const { q, index, hits } = await this.rankedRecall(input);
+    return compactPacket(
+      hits.map((h) => ({
+        entry: index.byId.get(h.id)!,
+        hasConflicts: (index.adjacency.get(h.id) ?? []).some((e) => e.kind === 'contradicts')
+      })),
+      q.budgetBytes,
+      limit,
+      previewChars
+    );
+  }
+
+  private async rankedRecall(input: RecallArgs) {
     const q = RecallInputSchema.parse(input);
     const settings = await readMetaSettings(this.dbPath);
     if (q.strategy === 'auto') q.strategy = settings.strategy ?? 'meta';
@@ -469,7 +488,10 @@ export class SqliteMemoryStore implements MemoryStore {
     }))();
     let vector: VectorInput;
     try {
-      vector = await this.vectors.recall(snapshot.entries, q.task);
+      vector =
+        q.strategy === 'lexical'
+          ? { records: new Map(), query: [], status: 'disabled: lexical strategy' }
+          : await this.vectors.recall(snapshot.entries, q.task);
     } catch (error) {
       process.stderr.write(
         `Local vectors unavailable: ${error instanceof Error ? error.message : String(error)}\n`
@@ -487,11 +509,12 @@ export class SqliteMemoryStore implements MemoryStore {
         index: new MetaIndex(snapshot.entries, snapshot.edges, vector.records)
       };
     const index = this.metaIndex.index;
-    return index.pack(
+    return {
       q,
-      index.rank(q, snapshot.lexical, vector.query.length ? vector : undefined),
-      vector.status
-    );
+      index,
+      hits: index.rank(q, snapshot.lexical, vector.query.length ? vector : undefined),
+      vectorStatus: vector.status
+    };
   }
 
   metaLexical(task: string, includeSuperseded = false): Map<string, number> {

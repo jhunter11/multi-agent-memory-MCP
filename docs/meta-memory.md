@@ -1,6 +1,8 @@
 # Meta memory in 0.2
 
-The `memory_recall` tool now returns an `agent-evidence/v2` JSON packet. The server combines several retrieval methods before it packs source records.
+The `memory_recall` tool defaults to compact previews. Use `view: "full"` for the `agent-evidence/v2` packet described below.
+See [compact recall](token-efficiency.md) for detail reads and response limits.
+The server combines several retrieval methods before it packs source records.
 
 ## Candidate methods
 

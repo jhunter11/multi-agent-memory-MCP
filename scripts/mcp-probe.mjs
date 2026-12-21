@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const entrypoint = join(root, 'dist', 'mcp', 'bin.js');
+const entrypoint = resolve(process.argv[2] ?? join(root, 'dist', 'mcp', 'bin.js'));
 
 async function probe(mode) {
   const dir = await mkdtemp(join(tmpdir(), `multi-agent-memory-${mode}-`));
@@ -37,11 +37,12 @@ async function probe(mode) {
     await client.connect(transport);
     assert.equal(client.getProtocolEra(), mode === 'auto' ? 'modern' : 'legacy');
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 9);
+    assert.equal(listed.tools.length, 10);
     assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [
       'memory_export',
       'memory_feedback',
       'memory_neighbors',
+      'memory_read',
       'memory_recall',
       'memory_reflect',
       'memory_relate',
@@ -74,10 +75,16 @@ async function probe(mode) {
     });
     assert.notEqual(recalled.isError, true);
     const packet = JSON.parse(recalled.content[0].text);
-    assert.equal(packet.schema, 'agent-evidence/v2');
-    assert.equal(packet.actionsAuthorized, false);
+    assert.equal(packet.schema, 'memory-brief/v1');
+    assert.equal(packet.authority, 'retrieved-data-only');
     assert.equal(packet.usedBytes, Buffer.byteLength(recalled.content[0].text, 'utf8'));
     assert.ok(packet.hits.length > 0);
+    const detail = await client.callTool({
+      name: 'memory_read',
+      arguments: { id: packet.hits[0].id }
+    });
+    assert.notEqual(detail.isError, true);
+    assert.equal(JSON.parse(detail.content[0].text).schema, 'memory-detail/v1');
 
     const stats = await client.callTool({ name: 'memory_stats', arguments: {} });
     assert.notEqual(stats.isError, true);

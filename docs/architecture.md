@@ -6,7 +6,7 @@ The package has four layers.
 
 1. Contracts define records, edges, feedback, queries, and snapshots.
 2. The SQLite store owns persistence, FTS5, trust, and graph traversal.
-3. The MCP adapter exposes nine tools over stdio.
+3. The MCP adapter exposes ten tools over stdio.
 4. Client renderers create native Claude Code, Codex, and OpenCode configuration.
 
 The storage API does not import the MCP SDK. A custom application can use the SQLite store directly.
