@@ -553,7 +553,7 @@ const relateTool = defineTool({
   description: [
     'Link two entries with a typed edge, which turns the store from a list into a graph.',
     'Edge kinds: `contains` for a parent that holds a part, `refers_to` for a mention or a dependency,',
-    '`supersedes` for a replacement, `contradicts` for a conflict you want kept visible rather than resolved.',
+    '`supersedes` for a replacement, which also hides the older entry from default recall and search, `contradicts` for a conflict you want kept visible rather than resolved.',
     'The edge runs from `fromId` to `toId`; direction carries meaning, so put the newer or containing entry first.',
     'After linking, memory_neighbors can walk from any entry to the rest of its context.'
   ].join(' '),

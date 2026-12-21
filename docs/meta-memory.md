@@ -82,3 +82,9 @@ Run `npm run benchmark:meta` for all new strategies on the public synthetic fixt
 Keep real-memory questions, answer passages, snapshots, and per-question results outside this repository. Freeze source hashes before testing. Score whether each required passage appears in the packet. Use a separate holdout set before tuning a learned ranker.
 
 No result in this release establishes universal superiority, calibrated trust, or end-to-end answer accuracy.
+
+## Replaced entries
+
+Default recall does not return a replaced entry. If a question matches the old wording, that match counts for the entry at the end of the replacement chain, at 95% of its strength. A direct match ranks first when both are equal. Only text evidence passes on. Scope evidence does not.
+
+`memory_relate` with `supersedes` hides the target, as `memory_write` with `supersedes` does. If another entry already replaced the target, that first replacement stays. The server refuses a link that would make a loop.

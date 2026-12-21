@@ -59,10 +59,11 @@ export const EntrySchema = z.object({
   id: EntryIdSchema,
   kind: EntryKindSchema,
   scope: ScopeSchema,
-  title: z.string().trim().min(1).max(300),
+  /** Writes allow 300. The queue app stores up to 1,024 plus a status prefix. */
+  title: z.string().trim().min(1).max(1100),
   body: z.string().min(1).max(64_000),
   /** Where this came from: a harness name, a file path, a URL, a person. */
-  source: z.string().trim().min(1).max(500),
+  source: z.string().trim().min(1).max(2000),
   trust: TrustSchema,
   /** Free tags for filtering. Lowercase, deduplicated by the store. */
   tags: z.array(z.string().trim().min(1).max(60)).max(24),

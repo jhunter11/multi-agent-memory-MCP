@@ -71,6 +71,9 @@ export interface MetaPacket {
 }
 
 /** One immutable read snapshot. Gold answers never enter this engine. */
+/** How much of a replaced entry's text match counts for its current replacement. */
+const REPLACED_EVIDENCE = 0.95;
+
 export class MetaIndex {
   readonly byId: Map<string, Entry>;
   readonly adjacency = new Map<string, Edge[]>();
@@ -171,6 +174,17 @@ export class MetaIndex {
       });
     return this.sort([...out.values()]);
   }
+  /** The entry that ends a chain of replacements, or null when the chain is broken. */
+  private replacement(entry: Entry): string | null {
+    const seen = new Set<string>();
+    let at: Entry | undefined = entry;
+    while (at?.supersededBy) {
+      if (seen.has(at.id)) return null;
+      seen.add(at.id);
+      at = this.byId.get(at.supersededBy);
+    }
+    return at?.id ?? null;
+  }
   /** `hidden` entries never seed, relay or fill a result. The caller decides what they are. */
   rank(
     input: RecallInput,
@@ -193,20 +207,31 @@ export class MetaIndex {
       ])
     );
     const raw = new Map<string, number[]>();
+    const replaced: [string, number[]][] = [];
     for (const e of this.entries) {
-      if ((e.supersededBy && !q.includeSuperseded) || hidden.has(e.id)) continue;
+      if (hidden.has(e.id)) continue;
+      const current = e.supersededBy && !q.includeSuperseded ? this.replacement(e) : e.id;
+      if (current === null || hidden.has(current)) continue;
       const nodes = (this.paths.get(e.id) ?? []).map((k) => ns.get(k) ?? { lex: 0, dense: 0 });
       const h = this.hdc.get(e.id) ?? new Map();
       let hd = 0;
       for (const [k, v] of hv) hd += v * (h.get(k) ?? 0);
       const v = vector?.records.get(e.id);
-      raw.set(e.id, [
+      const fields = [
         lexical.get(e.id) ?? 0,
         qv && v ? Math.max(0, dot(v, qv)) : 0,
         Math.max(0, hd),
         Math.max(0, ...nodes.map((n) => n.lex)),
         Math.max(0, ...nodes.map((n) => n.dense))
-      ]);
+      ];
+      if (current === e.id) raw.set(e.id, fields);
+      else replaced.push([current, fields]);
+    }
+    // Old wording leads to the current entry. Only text evidence passes on, not scope evidence.
+    for (const [id, fields] of replaced) {
+      const own = raw.get(id);
+      if (own)
+        for (let i = 0; i < 3; i++) own[i] = Math.max(own[i]!, REPLACED_EVIDENCE * fields[i]!);
     }
     const proximity = (id: string) => {
       const scope = this.byId.get(id)!.scope;
@@ -231,7 +256,7 @@ export class MetaIndex {
       cv = stream(4, 'concept-vector');
     // Hashed collisions alone cannot establish a relevant seed.
     const anchoredHdc = hdc.filter(
-      (h) => (lexical.get(h.id) ?? 0) > 0 || (qv && (raw.get(h.id)?.[1] ?? 0) > 0.25)
+      (h) => (raw.get(h.id)?.[0] ?? 0) > 0 || (qv && (raw.get(h.id)?.[1] ?? 0) > 0.25)
     );
     const fusion = this.fuse([
       { hits: fts, weight: 1 },

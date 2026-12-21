@@ -548,12 +548,18 @@ export class SqliteMemoryStore implements MemoryStore {
     const query = words.map((w) => `"${w.replaceAll('"', '""')}"`).join(' OR ');
     const rows = this.db
       .prepare(
-        `SELECT e.id, bm25(entries_fts, 0, 5, 1) AS bm FROM entries_fts JOIN entries e ON e.id = entries_fts.id WHERE entries_fts MATCH ? ${includeSuperseded ? '' : 'AND e.superseded_by IS NULL'} ORDER BY bm, e.id LIMIT ${4000 + hidden.size}`
+        `SELECT e.id, bm25(entries_fts, 0, 5, 1) AS bm, e.superseded_by IS NOT NULL AS replaced FROM entries_fts JOIN entries e ON e.id = entries_fts.id WHERE entries_fts MATCH ? ORDER BY bm, e.id LIMIT ${8000 + hidden.size}`
       )
       .all(query)
-      .filter((row) => !hidden.has((row as { id: string }).id)) as { id: string; bm: number }[];
-    const best = Math.max(0, ...rows.map((r) => -r.bm)) || 1;
-    return new Map(rows.map((r) => [r.id, Math.max(0, -r.bm) / best]));
+      .filter((row) => !hidden.has((row as { id: string }).id)) as {
+      id: string;
+      bm: number;
+      replaced: number;
+    }[];
+    // Current entries set the scale. A replaced entry can match better, but counts as 1 at most.
+    const scale = rows.filter((r) => includeSuperseded || !r.replaced);
+    const best = Math.max(0, ...(scale.length ? scale : rows).map((r) => -r.bm)) || 1;
+    return new Map(rows.map((r) => [r.id, Math.min(1, Math.max(0, -r.bm) / best)]));
   }
 
   // --- Writing --------------------------------------------------------------
@@ -879,9 +885,30 @@ export class SqliteMemoryStore implements MemoryStore {
 
   relate(fromId: string, toId: string, kind: EdgeKind): Edge {
     const parsedKind = EdgeKindSchema.parse(kind);
-    if (this.get(fromId) === null) throw new Error(`cannot relate from ${fromId}: no such entry`);
-    if (this.get(toId) === null) throw new Error(`cannot relate to ${toId}: no such entry`);
-    return this.putEdge({ fromId, toId, kind: parsedKind, createdAt: nowIso() });
+    return this.db.transaction(() => {
+      if (this.get(fromId) === null) throw new Error(`cannot relate from ${fromId}: no such entry`);
+      const target = this.get(toId);
+      if (target === null) throw new Error(`cannot relate to ${toId}: no such entry`);
+      const now = nowIso();
+      if (parsedKind === 'supersedes') {
+        const seen = new Set<string>();
+        for (
+          let id: string | null = fromId;
+          id && !seen.has(id);
+          id = this.get(id)?.supersededBy ?? null
+        ) {
+          if (id === toId)
+            throw new Error(`cannot supersede ${toId}: it already replaces ${fromId}`);
+          seen.add(id);
+        }
+        // Same effect as a write with `supersedes`. The first replacement stays the pointer.
+        if (target.supersededBy === null)
+          this.db
+            .prepare('UPDATE entries SET superseded_by = ?, updated_at = ? WHERE id = ?')
+            .run(fromId, now, toId);
+      }
+      return this.putEdge({ fromId, toId, kind: parsedKind, createdAt: now });
+    })();
   }
 
   /** Inserts the edge, or hands back the one that is already there. */
