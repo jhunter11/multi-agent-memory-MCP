@@ -35,6 +35,14 @@ Graph traversal starts with eight seeds and keeps at most twelve frontier record
 
 The least trusted record in a path limits the path weight. Cycles cannot repeat a record in one path. Superseded entries stay hidden unless `includeSuperseded` is true.
 
+## Task queue events
+
+The scope `operator/queue` can hold `global-memory-queue/v1` task events. Recall hides earlier events of each task. It follows the `previousEventId` links. Receipt order decides only between conflicting successors.
+
+Recall hides an event only when a later valid event of the same task replaced it. Malformed events, conflicts, events with a missing predecessor, and repeated receipts of the current event stay visible. Graph links to an earlier event do not lead to the current one. If an event is not valid JSON, recall hides nothing for the task it names. Set `includeSuperseded` to true to see earlier events, except with the `legacy` strategy.
+
+This filter never writes. `memory_search`, `memory_read`, and exports still return the full history.
+
 ## Evidence and handoff
 
 Each hit contains the full stored entry, source, timestamps, body hash, score, path, and reason. No record body is cut to fit. If a record is too large, the packer skips it and tries another record.

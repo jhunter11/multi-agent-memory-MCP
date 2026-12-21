@@ -62,7 +62,7 @@ Call `memory_stats` and compare record counts with your earlier counts. Call `me
 
 When vectors are enabled, `vectorStatus` starts with `local-minilm:384`. A fallback status means the vector model did not run. Inspect server stderr for the cause.
 
-The TypeScript API adds `await store.recallMeta(input)`. The synchronous `store.recall(input)` method retains legacy behavior. Custom consumers must parse the new MCP packet instead of the old prose summary. The tool accepts `strategy: legacy` for an explicit compatibility call.
+The TypeScript API adds `await store.recallMeta(input)`. The synchronous `store.recall(input)` method keeps the legacy ranking. It also hides earlier task-queue events. Custom consumers must parse the new MCP packet instead of the old prose summary. The tool accepts `strategy: legacy` for an explicit compatibility call.
 
 ## Rollback
 

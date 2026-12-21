@@ -171,7 +171,13 @@ export class MetaIndex {
       });
     return this.sort([...out.values()]);
   }
-  rank(input: RecallInput, lexical: Map<string, number>, vector?: VectorInput): Candidate[] {
+  /** `hidden` entries never seed, relay or fill a result. The caller decides what they are. */
+  rank(
+    input: RecallInput,
+    lexical: Map<string, number>,
+    vector?: VectorInput,
+    hidden: ReadonlySet<string> = new Set()
+  ): Candidate[] {
     const q = RecallInputSchema.parse(input),
       ts = terms(q.task),
       den = ts.reduce((s, t) => s + this.idf(t), 0) || 1;
@@ -188,7 +194,7 @@ export class MetaIndex {
     );
     const raw = new Map<string, number[]>();
     for (const e of this.entries) {
-      if (e.supersededBy && !q.includeSuperseded) continue;
+      if ((e.supersededBy && !q.includeSuperseded) || hidden.has(e.id)) continue;
       const nodes = (this.paths.get(e.id) ?? []).map((k) => ns.get(k) ?? { lex: 0, dense: 0 });
       const h = this.hdc.get(e.id) ?? new Map();
       let hd = 0;
@@ -273,7 +279,8 @@ export class MetaIndex {
         for (const e of this.adjacency.get(s.id) ?? []) {
           const id = e.fromId === s.id ? e.toId : e.fromId,
             r = this.byId.get(id);
-          if (!r || s.path.includes(id) || (r.supersededBy && !q.includeSuperseded)) continue;
+          if (!r || hidden.has(id) || s.path.includes(id)) continue;
+          if (r.supersededBy && !q.includeSuperseded) continue;
           const conflict = e.kind === 'contradicts' || e.kind === 'supersedes';
           const pathTrust = Math.min(s.pathTrust, r.trust);
           const score =

@@ -385,7 +385,8 @@ const recallTool = defineTool({
         'Ordinary edge decay, default 0.3. Conflict edges use 0.9. Zero disables expansion.',
       strategy:
         'Auto uses the database setting or meta. Alternatives: fusion, concept, lexical, information, legacy.',
-      includeSuperseded: 'Include replaced records as explicit history. Default false.',
+      includeSuperseded:
+        'Include replaced records and earlier task-queue events as explicit history. Default false.',
       budgetBytes:
         'UTF-8 byte ceiling for the v2 JSON evidence packet. Default 32000. Transport overhead is separate.'
     }),

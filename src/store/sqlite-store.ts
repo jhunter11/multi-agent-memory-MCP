@@ -25,6 +25,7 @@ import { newEntryId, newFeedbackId } from './id.js';
 import { MetaIndex, digest, terms, type MetaPacket, type VectorInput } from './meta.js';
 import { LocalVectors, readMetaSettings } from './vectors.js';
 import { compactPacket } from './compact.js';
+import { outdatedQueueEvents, QUEUE_SCOPE, type QueueRow } from './queue.js';
 import {
   applySchema,
   FTS_WEIGHT_BODY,
@@ -144,6 +145,8 @@ interface RankRequest {
   tags: string[];
   limit: number;
   includeSuperseded: boolean;
+  /** Entry IDs to leave out of the result. Recall uses it; search does not. */
+  hidden?: ReadonlySet<string>;
 }
 
 const ENTRY_COLUMNS = `
@@ -481,11 +484,15 @@ export class SqliteMemoryStore implements MemoryStore {
     const q = RecallInputSchema.parse(input);
     const settings = await readMetaSettings(this.dbPath);
     if (q.strategy === 'auto') q.strategy = settings.strategy ?? 'meta';
-    const snapshot = this.db.transaction(() => ({
-      entries: this.allEntries(),
-      edges: this.allEdges(),
-      lexical: this.metaLexical(q.task, q.includeSuperseded)
-    }))();
+    const snapshot = this.db.transaction(() => {
+      const hidden = q.includeSuperseded ? new Set<string>() : this.outdatedQueueEvents();
+      return {
+        entries: this.allEntries(),
+        edges: this.allEdges(),
+        hidden,
+        lexical: this.metaLexical(q.task, q.includeSuperseded, hidden)
+      };
+    })();
     let vector: VectorInput;
     try {
       vector =
@@ -512,20 +519,39 @@ export class SqliteMemoryStore implements MemoryStore {
     return {
       q,
       index,
-      hits: index.rank(q, snapshot.lexical, vector.query.length ? vector : undefined),
+      hits: index.rank(
+        q,
+        snapshot.lexical,
+        vector.query.length ? vector : undefined,
+        snapshot.hidden
+      ),
       vectorStatus: vector.status
     };
   }
 
-  metaLexical(task: string, includeSuperseded = false): Map<string, number> {
+  /** Earlier task events. Search, read and list still return them. */
+  private outdatedQueueEvents(): Set<string> {
+    return outdatedQueueEvents(
+      this.db
+        .prepare('SELECT id, body, created_at FROM entries WHERE scope = ?')
+        .all(QUEUE_SCOPE) as QueueRow[]
+    );
+  }
+
+  metaLexical(
+    task: string,
+    includeSuperseded = false,
+    hidden: ReadonlySet<string> = new Set()
+  ): Map<string, number> {
     const words = terms(task).slice(0, 24);
     if (!words.length) return new Map();
     const query = words.map((w) => `"${w.replaceAll('"', '""')}"`).join(' OR ');
     const rows = this.db
       .prepare(
-        `SELECT e.id, bm25(entries_fts, 0, 5, 1) AS bm FROM entries_fts JOIN entries e ON e.id = entries_fts.id WHERE entries_fts MATCH ? ${includeSuperseded ? '' : 'AND e.superseded_by IS NULL'} ORDER BY bm, e.id LIMIT 4000`
+        `SELECT e.id, bm25(entries_fts, 0, 5, 1) AS bm FROM entries_fts JOIN entries e ON e.id = entries_fts.id WHERE entries_fts MATCH ? ${includeSuperseded ? '' : 'AND e.superseded_by IS NULL'} ORDER BY bm, e.id LIMIT ${4000 + hidden.size}`
       )
-      .all(query) as { id: string; bm: number }[];
+      .all(query)
+      .filter((row) => !hidden.has((row as { id: string }).id)) as { id: string; bm: number }[];
     const best = Math.max(0, ...rows.map((r) => -r.bm)) || 1;
     return new Map(rows.map((r) => [r.id, Math.max(0, -r.bm) / best]));
   }
@@ -667,13 +693,19 @@ export class SqliteMemoryStore implements MemoryStore {
     });
   }
 
-  recall(input: RecallArgs): {
+  recall(input: RecallArgs): ReturnType<SqliteMemoryStore['legacyRecall']> {
+    // One transaction, so the hidden events and the ranked rows come from one snapshot.
+    return this.db.transaction(() => this.legacyRecall(input))();
+  }
+
+  private legacyRecall(input: RecallArgs): {
     hits: SearchHit[];
     usedBytes: number;
     maxHops: 0 | 1 | 2;
     graphDecay: number;
   } {
     const parsed = RecallInputSchema.parse(input);
+    const hidden = this.outdatedQueueEvents();
     // Recall reads the whole store and starts at the agent's own scope. Nothing
     // is filtered out by scope here: a far away entry ranks low, but if the
     // budget has room for it, it is better in the prompt than missing from it.
@@ -684,7 +716,8 @@ export class SqliteMemoryStore implements MemoryStore {
       kinds: [],
       tags: [],
       limit: RECALL_CANDIDATES,
-      includeSuperseded: false
+      includeSuperseded: false,
+      hidden
     });
 
     const best = new Map<string, SearchHit>();
@@ -700,6 +733,7 @@ export class SqliteMemoryStore implements MemoryStore {
       const nextHop = (current.hop + 1) as 1 | 2;
       for (const linked of this.neighbors(current.entry.id)) {
         if (linked.edge.kind === 'supersedes' || linked.entry.supersededBy !== null) continue;
+        if (hidden.has(linked.entry.id)) continue;
         if (current.path.includes(linked.entry.id)) continue;
         const proximity = scopeProximity(parsed.entryScope, linked.entry.scope);
         const candidate: SearchHit = {
@@ -776,7 +810,8 @@ export class SqliteMemoryStore implements MemoryStore {
       params.push(...request.kinds);
     }
 
-    const candidates = Math.max(CANDIDATE_FLOOR, request.limit * CANDIDATE_MULTIPLE);
+    const candidates =
+      Math.max(CANDIDATE_FLOOR, request.limit * CANDIDATE_MULTIPLE) + (request.hidden?.size ?? 0);
     params.push(candidates);
 
     const rows = this.db
@@ -794,6 +829,7 @@ export class SqliteMemoryStore implements MemoryStore {
     const wanted = normalizeTags(request.tags);
     const kept: { entry: Entry; relevance: number }[] = [];
     for (const row of rows) {
+      if (request.hidden?.has(row.id)) continue;
       const entry = rowToEntry(row);
       if (wanted.length > 0 && !wanted.every((tag) => entry.tags.includes(tag))) continue;
       // bm25 hands back a negative number where more negative is a better match.
