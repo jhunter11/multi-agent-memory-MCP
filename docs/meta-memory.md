@@ -85,8 +85,8 @@ No result in this release establishes universal superiority, calibrated trust, o
 
 ## Replaced entries
 
-Default recall does not return a replaced entry. If a question matches the old wording, that match counts for the entry at the end of the replacement chain. It counts at 95% of its strength, and never above the best current match. The full view shows `replaced-text` as a reason. Only text evidence passes on. Scope evidence does not. The `legacy` strategy and `memory_search` do not follow old wording.
+Default recall does not return a replaced entry. If a question matches the old wording, that match counts for the entry at the end of the replacement chain. It counts at 95% of its strength, and never above the best current match. The full view shows `replaced-text` when some of the evidence came from old wording. Only text evidence passes on. Scope evidence does not. The `legacy` strategy and `memory_search` do not follow old wording.
 
-`memory_relate` with `supersedes` hides the target. If another entry already replaced the target, that first replacement stays. `memory_write` with `supersedes` moves the pointer to the new entry. The server refuses a link that would make a loop, and refuses to replace a task event. An import does not hide the target of a `supersedes` link. Make the link again to repair one from an earlier version.
+`memory_relate` with `supersedes` hides the target. If another entry already replaced the target, that first replacement stays. `memory_write` with `supersedes` moves the pointer to the new entry. `memory_relate` refuses a link that would make a loop, and refuses to replace a task event. An import does not hide the target of a `supersedes` link. Make the link again to repair one from an earlier version.
 
-Recall skips an entry that breaks the schema and writes its ID to the server log. An export still fails on it, so that no data is lost without notice.
+Recall skips an entry that breaks the schema and writes its ID to the server log. The `legacy` strategy and `memory_search` still fail if such an entry matches. An export still fails on it, so that no data is lost without notice.
