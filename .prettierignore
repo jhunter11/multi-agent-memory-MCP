@@ -5,3 +5,4 @@ coverage
 package-lock.json
 schemas/*.schema.json
 benchmark/results.json
+benchmark/public/*.json

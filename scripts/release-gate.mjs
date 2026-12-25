@@ -8,6 +8,7 @@ const commands = [
   ['npm', ['run', 'probe']],
   ['node', ['scripts/check-benchmark.mjs']],
   ['node', ['scripts/benchmark-meta.mjs']],
+  ['node', ['scripts/report-public.mjs', '--check']],
   ['node', ['scripts/check-prepare-meta.mjs']],
   ['npm', ['run', 'demo']],
   ['node', ['scripts/check-package.mjs']],

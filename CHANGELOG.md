@@ -6,9 +6,9 @@
 - The hook gives nothing to scripts and subagents. A problem never stops a message.
 - `node dist/hooks/bin.js off` switches the notes off for all clients at once.
 - Added [a benchmark that others can repeat](docs/benchmark.md). It ranks five public question sets with word search, version 0.2.0, and this version. The result files are in `benchmark/public`.
-- The release gate checks that the benchmark page and the result files agree.
-- Removed the test of answers from one recall. The model knew many of the public answers without a memory, so the test did not measure recall.
+- The release gate checks that the readme, the benchmark page, and the result files agree.
 - Two exports to the same file no longer share a temporary file. The later export waits for the earlier one.
+- The package exports `loadLocalModels`, so that a program can share one set of models between stores.
 - Updated `smol-toml` to 1.9.0.
 
 ## 0.4.0 - 2026-12-24

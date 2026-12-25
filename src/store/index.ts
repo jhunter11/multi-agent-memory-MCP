@@ -24,6 +24,9 @@ export {
   readSchemaVersion
 } from './schema.js';
 
+export { loadLocalModels } from './local-models.js';
+export type { LoadOptions, LocalModels, Reader } from './local-models.js';
+
 export {
   SqliteMemoryStore,
   TRUST_STEP,

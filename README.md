@@ -6,9 +6,11 @@
 
 Local-first, model-agnostic memory for coding agents and local LLM systems.
 
-This repository provides persistent memory and bounded graph retrieval through MCP. Version 0.2.0 combines trust-weighted FTS5, scope concepts, hashed features, optional local vectors, and graph paths. It has no hosted service, telemetry, or account.
+This repository provides persistent memory through MCP. Version 0.5.0 combines word search, passage vectors, local rerankers, and links between records. It has no hosted service, telemetry, or account.
 
-Existing users: follow [the 0.2 upgrade guide](docs/upgrade-v0.2.md). The database format stays at version 1. Local vectors require an explicit setup step.
+On Windows with a graphics card, [a hook](docs/automatic-notes.md) can also list fitting records next to each message, so that agents do not have to ask.
+
+Existing users: follow [the upgrade guide](docs/upgrade-v0.3.md). The database format stays at version 1. The tools now return plain text instead of JSON. The local models require an explicit setup step.
 
 Use the same memory store with Claude Code, Codex, OpenCode, or a custom MCP client. OpenCode examples connect Llama-family and other local models through Ollama, LM Studio, vLLM, and OpenAI-compatible APIs.
 
@@ -16,19 +18,25 @@ The setup and test matrix supports Windows, macOS, and Linux.
 
 ## Measured result
 
-The original benchmark uses 400 synthetic questions and 350 decoy records. The following table reports the legacy retrieval API. It includes direct, one-hop, two-hop, and negative cases.
+<!-- public results: start -->
 
-| Configuration       |   Recall@5 |        MRR |     Direct |    One hop |   Two hops | Negative abstention | Decoy contamination |
-| ------------------- | ---------: | ---------: | ---------: | ---------: | ---------: | ------------------: | ------------------: |
-| Lexical only        |     0.3333 |     0.3333 |     1.0000 |     0.0000 |     0.0000 |              1.0000 |              0.0000 |
-| One hop, 0.3 decay  |     0.6667 |     0.5000 |     1.0000 |     1.0000 |     0.0000 |              1.0000 |              0.0000 |
-| Two hops, 0.3 decay | **1.0000** | **0.6111** | **1.0000** | **1.0000** | **1.0000** |          **1.0000** |          **0.0000** |
+| Test                           | Questions | Words only | 0.2.0 | 0.5.0, processor | 0.5.0, graphics card |
+| ------------------------------ | --------: | ---------: | ----: | ---------------: | -------------------: |
+| LongMemEval-S, ranking quality |       328 |       90.8 |  92.4 |             95.1 |                 97.3 |
+| LoCoMo, ranking quality        |     1,036 |       48.6 |  44.8 |             59.1 |                 71.4 |
+| LongMemEval-S, all evidence    |       470 |       86.2 |  89.1 |             93.0 |                 95.1 |
+| LoCoMo, all evidence           |     1,535 |       48.3 |  46.4 |             58.3 |                 70.4 |
 
-This is the strongest memory configuration tested on this fixture family. It is not a universal optimum.
+<!-- public results: end -->
 
-An earlier private pilot used a separate multi-agent tiered system. Direct Recall@5 stayed at `0.92`. Link-only Recall@5 rose from `0.00` to `0.27`. A 350-decoy run reached `0.19`. This repository contains no pilot records, names, prompts, or private data.
+- The first two rows show ranking quality (nDCG@10) on questions that the settings did not use.
+- The last two rows show the percentage of all questions with every piece of evidence in the first five results.
+- Everything runs on the local computer. No text goes to a hosted model.
 
-Run the public benchmark:
+We ran these tests ourselves. They do not show that an agent finishes more work.
+[The benchmark page](docs/benchmark.md) has all five sets, the intervals, the limits, and the steps to repeat the test. [The result files](benchmark/public) are in this repository.
+
+A synthetic fixture checks the links between records. It has 400 questions and 350 decoy records. With two hops, recall finds the target of all 300 questions that have one, and it returns nothing for the other 100.
 
 ```text
 npm run build
@@ -36,8 +44,6 @@ npm run benchmark
 node scripts/check-benchmark.mjs
 npm run benchmark:meta
 ```
-
-See [benchmark/results.json](benchmark/results.json) and [docs/benchmark.md](docs/benchmark.md).
 
 ## Install
 
@@ -105,7 +111,7 @@ See [docs/clients.md](docs/clients.md) for exact CLI commands and paths.
 
 ## Use Ollama, Llama, LM Studio, or vLLM
 
-Your coding agent or MCP host calls the answer model and the memory tools. Memory can use an optional local embedding model. It never sends memories to a hosted model.
+Your coding agent or MCP host calls the answer model and the memory tools. Memory can use optional local models for ranking. It never sends memories to a hosted model.
 
 Full OpenCode examples:
 
@@ -120,42 +126,42 @@ See [docs/local-models.md](docs/local-models.md).
 
 ## How retrieval works
 
-The default MCP strategy is `meta`:
+The default MCP strategy is `hybrid`:
 
 ```text
 query
-  -> FTS5 + optional local MiniLM vectors
-  -> trust-weighted fusion + scope concepts + hashed token features
-  -> exact identifier routing when lexical evidence is narrow
-  -> typed graph expansion, maximum two hops
-  -> weakest-path trust, ordinary decay 0.3, conflict decay 0.9
-  -> whole source records in a bounded JSON evidence packet
+  -> FTS5 words + MiniLM vectors for each passage of each record
+  -> small factors for trust, scope, and age
+  -> a second local model reads the best 30 records with the query,
+     or two models read them on a Windows graphics card
+  -> links for at most two hops, ordinary decay 0.3, conflict decay 0.9
+  -> plain text with the matching passage of each record
 ```
 
 Linked records can add context when they do not repeat the query terms. Cycles terminate, and the engine keeps one best path per record. Scores and trust ratings are not truth probabilities.
 
-The packet includes source dates, body hashes, paths, and conflict links. It marks missing support as unknown and grants no permission to act. See [retrieval and handoff details](docs/meta-memory.md).
+The output names conflicts, replaced records, and missing parts. It grants no permission to act. See [how recall works](docs/meta-memory.md).
 
 Scopes are organization and ranking labels. They are not access-control boundaries. Use this release in a trusted, single-user local environment.
 
 ## MCP tools
 
-| Tool               | Purpose                                            |
-| ------------------ | -------------------------------------------------- |
-| `memory_write`     | Store a fact, decision, observation, or procedure. |
-| `memory_search`    | Run lexical search with filters.                   |
-| `memory_recall`    | Return compact previews with record IDs.           |
-| `memory_read`      | Fetch a bounded detail page by record ID.          |
-| `memory_relate`    | Add a typed edge between records.                  |
-| `memory_neighbors` | Inspect linked records and edge direction.         |
-| `memory_feedback`  | Adjust trust without deleting history.             |
-| `memory_reflect`   | Store a supplied synthesis and link its sources.   |
-| `memory_export`    | Write a confined JSONL snapshot.                   |
-| `memory_stats`     | Show record, edge, feedback, and scope counts.     |
+| Tool               | Purpose                                             |
+| ------------------ | --------------------------------------------------- |
+| `memory_write`     | Store a fact, decision, observation, or procedure.  |
+| `memory_search`    | Find records that contain your words, with filters. |
+| `memory_recall`    | Return the best passages for a task.                |
+| `memory_read`      | Fetch a bounded detail page by record ID.           |
+| `memory_relate`    | Add a typed edge between records.                   |
+| `memory_neighbors` | Inspect linked records and edge direction.          |
+| `memory_feedback`  | Adjust trust without deleting history.              |
+| `memory_reflect`   | Store a supplied synthesis and link its sources.    |
+| `memory_export`    | Write a confined JSONL snapshot.                    |
+| `memory_stats`     | Show record, edge, feedback, and scope counts.      |
 
-Compact recall and detail reads return one JSON text block. Full recall retains text and structured content.
-Use `view: "full"` for clients that require the original evidence format.
-See [compact recall controls and measurements](docs/token-efficiency.md).
+The tools return plain text. Only `memory_export` also returns structured content.
+Use `view: "full"` for whole records as `agent-evidence/v2` JSON.
+See [compact output](docs/token-efficiency.md).
 The server supports both MCP protocol eras already tested by this project.
 
 ## TypeScript API
@@ -184,6 +190,8 @@ const result = await store.recallMeta({
 store.close();
 ```
 
+A program with many stores can share one set of models. Pass `{ models: await loadLocalModels(modelFolder) }` as the second argument of `createStore`.
+
 ## Data safety
 
 The live SQLite file stays on one local filesystem. Do not put it in Dropbox, Google Drive, OneDrive, iCloud, or a network share.
@@ -207,6 +215,14 @@ npm run verify
 ```
 
 GitHub Actions runs the release gate on Windows, macOS, and Ubuntu.
+
+## Credits
+
+Most parts of this project follow known methods. These ideas came from other projects:
+
+- The trust rating with feedback follows the Holographic memory plugin of [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+- `memory_reflect` follows the reflect operation of [Hindsight](https://hindsight.vectorize.io).
+- The embedding model and the rerankers are published models. See [the notices](THIRD_PARTY_NOTICES.md).
 
 ## License
 
