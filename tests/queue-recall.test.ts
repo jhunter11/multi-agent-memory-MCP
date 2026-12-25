@@ -57,7 +57,7 @@ const note = (s: Store, title: string, supersedes: string | null = null) =>
     supersedes
   }).id;
 const ask = { task: 'violet lantern polish', entryScope: 'tests', budgetBytes: 900_000 };
-const STRATEGIES = ['meta', 'fusion', 'concept', 'lexical', 'information'] as const;
+const STRATEGIES = ['hybrid', 'lexical'] as const;
 const recall = async (s: Store, extra: object = {}) =>
   (await s.recallMeta({ ...ask, ...extra })).hits.map((h) => h.entry.id);
 const using = async (run: (s: Store) => unknown) => {
@@ -91,8 +91,8 @@ test('every recall path returns only the latest event of each task', () =>
       expected,
       'legacy'
     );
-    const brief = await s.recallBrief(ask, 5, 240);
-    assert.deepEqual(brief.hits.map((h) => h.id).sort(), expected, 'compact');
+    const brief = await s.recallFindings(ask, 5);
+    assert.deepEqual(brief.hits.map((h) => h.entry.id).sort(), expected, 'compact');
   }));
 
 test('history stays stored and reachable, and recall changes no row', () =>
@@ -339,14 +339,12 @@ test('a long task history no longer pushes out an ordinary answer', () =>
     const answer = note(s, 'violet lantern polish guide');
     for (let n = 1; n <= 300; n++) put(s, row(n, n, event('a', n, n === 1 ? null : n - 1)));
     const top = async (extra: object) =>
-      (await s.recallBrief({ ...ask, budgetBytes: 4000, ...extra }, 5, 240)).hits.map((h) => h.id);
+      (await s.recallFindings({ ...ask, ...extra }, 5)).hits.map((h) => h.entry.id);
     const now = await top({});
     assert.ok(now.includes(answer) && now.includes(qid(300)));
     assert.equal(now.length, 2);
-    assert.ok(
-      !(await top({ includeSuperseded: true })).includes(answer),
-      'control: history crowds'
-    );
+    const history = await top({ includeSuperseded: true });
+    assert.ok(history.filter((id) => id.startsWith('queue_')).length >= 3, 'control: it crowds');
   }));
 
 test('without outdated events the filter changes no result or score', () =>

@@ -18,9 +18,9 @@ process.once('message', async (job: RecallJob) => {
       origin: job.origin,
       exportDirectory: job.exportDirectory
     });
-    result = await callTool('memory_recall', context, job.args);
+    result = await callTool(job.tool, context, job.args);
   } catch (error) {
-    result = toolError(`memory_recall failed: ${describeError(error)}`);
+    result = toolError(`${job.tool} failed: ${describeError(error)}`);
   } finally {
     store?.close();
     store = undefined;

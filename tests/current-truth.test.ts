@@ -25,7 +25,7 @@ const recall = async (s: Store, task: string, extra: object = {}) =>
     await s.recallMeta({
       task,
       entryScope: 'tests',
-      strategy: 'meta',
+      strategy: 'hybrid',
       maxHops: 0,
       budgetBytes: 100_000,
       ...extra
@@ -42,7 +42,7 @@ test('old wording leads to the entry at the end of the replacement chain', () =>
     const ids = (await recall(s, 'walrus harbor')).map((h) => h.entry.id);
     assert.equal(ids[0], third);
     assert.match((await recall(s, 'walrus harbor'))[0]!.why, /replaced-text/);
-    for (const strategy of ['lexical', 'fusion', 'concept', 'information'])
+    for (const strategy of ['hybrid', 'lexical'])
       assert.equal((await recall(s, 'walrus harbor', { strategy }))[0]!.entry.id, third, strategy);
     assert.ok(!ids.includes(first) && !ids.includes(second));
     const history = await recall(s, 'walrus harbor', { includeSuperseded: true });

@@ -36,34 +36,27 @@ test('isolated recall preserves compact/full/legacy results and validation witho
     store.relate(first.id, second.id, 'contradicts');
     writeFileSync(dbPath + '.meta.json', JSON.stringify({ strategy: 'lexical' }));
     const context = createToolContext(store, { origin: 'cold-test', exportDirectory: dir });
-    for (const args of [
-      { task: 'violet retry', entryScope: 'tests', budgetBytes: 4096 },
-      { task: 'violet retry', entryScope: 'tests', view: 'full', strategy: 'lexical' },
-      { task: 'violet retry', entryScope: 'tests', view: 'full', strategy: 'legacy' },
-      { task: '', entryScope: 'tests' }
-    ]) {
-      const expected = await callTool('memory_recall', context, args);
+    const recall = { task: 'violet retry', entryScope: 'tests' };
+    for (const [tool, args] of [
+      ['memory_recall', { ...recall, budgetBytes: 4096 }],
+      ['memory_recall', { ...recall, view: 'full', strategy: 'lexical' }],
+      ['memory_recall', { ...recall, view: 'full', strategy: 'legacy' }],
+      ['memory_recall', { ...recall, task: '' }],
+      ['memory_search', { query: 'violet' }],
+      ['memory_search', { query: 'kangaroo' }]
+    ] as const) {
+      const expected = await callTool(tool, context, args);
       const actual = await runRecallProcess({
+        tool,
         dbPath,
         origin: context.origin,
         exportDirectory: dir,
         args
       });
       assert.deepEqual(actual, expected);
-      if (!args.view && args.task) {
-        const packet = JSON.parse(actual.content[0].text);
-        assert.equal(packet.schema, 'memory-brief/v1');
-        assert.ok(
-          packet.hits.some(
-            (hit: { id: string; hasConflicts: boolean }) => hit.id === first.id && hit.hasConflicts
-          )
-        );
-      }
+      if ('budgetBytes' in args)
+        assert.match(actual.content[0]!.text, new RegExp(`${first.id}.*CONFLICTS`));
     }
-    assert.equal(
-      (await callTool('memory_search', context, { query: 'violet' })).isError,
-      undefined
-    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -77,6 +70,7 @@ for (const action of ['success', 'tool-error', 'fail', 'no-result', 'malformed',
     try {
       const result = await runRecallProcess(
         {
+          tool: 'memory_recall',
           dbPath: join(dir, 'memory.sqlite'),
           origin: 'fixture',
           exportDirectory: dir,
@@ -106,6 +100,7 @@ test('cancellation kills a running recall worker before returning', async () => 
   try {
     const result = await runRecallProcess(
       {
+        tool: 'memory_search',
         dbPath: join(dir, 'memory.sqlite'),
         origin: 'fixture',
         exportDirectory: dir,

@@ -82,6 +82,13 @@ function openHarness(options: Parameters<typeof createToolContext>[1] = {}): Har
   };
 }
 
+/** The text of a result that worked and that does not carry a second copy as JSON. */
+function success(result: ToolResult): string {
+  assert.equal(result.isError, undefined, prose(result));
+  assert.equal(result.structuredContent, undefined, 'a second copy costs the reader tokens');
+  return prose(result);
+}
+
 /** Exact structured content for a client to consume without scraping prose. */
 function payload(result: ToolResult): Record<string, unknown> {
   assert.equal(
@@ -112,7 +119,10 @@ async function writeEntry(
     source: 'tests/mcp.test.ts',
     ...overrides
   });
-  return payload(result)['entry'] as Entry;
+  const id = /mem_[0-9a-hjkmnp-tv-z]{26}/u.exec(success(result))?.[0] ?? '';
+  const entry = harness.store.get(id);
+  assert.ok(entry, 'the result names the stored entry');
+  return entry;
 }
 
 function tempDir(): string {
@@ -121,11 +131,11 @@ function tempDir(): string {
 
 // --- The registry -----------------------------------------------------------
 
-test('nine tools are registered, each named, described, and annotated', () => {
+test('every tool is registered, each named, described, and annotated', () => {
   assert.deepEqual(
     MEMORY_TOOLS.map((tool) => tool.name).sort(),
     EXPECTED_TOOLS,
-    'the nine names the README and both harness configurations promise'
+    'the names the README and both harness configurations promise'
   );
 
   for (const tool of MEMORY_TOOLS) {
@@ -155,53 +165,39 @@ test('nine tools are registered, each named, described, and annotated', () => {
 
 // --- Write, search, recall --------------------------------------------------
 
-test('a write returns prose for a person and the stored entry as JSON', async () => {
+test('a write names what it stored and does not repeat the text', async () => {
   const harness = openHarness();
-  const entry = await writeEntry(harness);
-
-  assert.match(entry.id, /^mem_[0-9a-hjkmnp-tv-z]{26}$/u);
-  assert.equal(entry.scope, 'agency/engineering');
+  const args = {
+    kind: 'decision',
+    scope: 'agency/engineering',
+    title: 'A title that the caller knows',
+    body: 'A body that the caller just wrote.',
+    source: 'tests/mcp.test.ts'
+  };
+  const text = success(await harness.call('memory_write', args));
+  const [entry] = harness.store.allEntries();
+  assert.ok(entry);
+  assert.ok(text.includes(entry.id) && text.includes('agency/engineering'));
+  assert.ok(!text.includes(args.title) && !text.includes(args.body));
   assert.equal(entry.trust, 0.5, 'a new entry starts at the default trust');
   assert.equal(entry.supersededBy, null);
-  assert.deepEqual(
-    harness.store.get(entry.id),
-    entry,
-    'the JSON is what actually landed in the store'
-  );
+  const next = success(await harness.call('memory_write', { ...args, supersedes: entry.id }));
+  assert.ok(next.includes(`supersedes ${entry.id}`));
 
   harness.close();
 });
 
-test('search finds what write stored and names the scope it looked in', async () => {
+test('search reaches nested scopes, and no match is an ordinary result', async () => {
   const harness = openHarness();
   const entry = await writeEntry(harness);
 
-  const result = await harness.call('memory_search', {
+  const found = await harness.call('memory_search', {
     query: 'corrupt sqlite snapshot',
     scope: 'agency'
   });
-  const body = payload(result);
-
-  assert.equal(body['count'], 1, 'a parent scope search reaches a nested entry');
-  assert.match(prose(result), /scope agency/u);
-  const hits = body['hits'] as { entry: Entry; why: string }[];
-  assert.equal(hits[0]?.entry.id, entry.id);
-  assert.ok(hits[0]?.why.includes('trust 0.50'), 'the hit explains its own rank');
-  assert.ok(prose(result).includes('why:'), 'the prose carries the explanation too');
-
-  harness.close();
-});
-
-test('a search that matches nothing is an ordinary result, not an error', async () => {
-  const harness = openHarness();
-  await writeEntry(harness);
-
-  const result = await harness.call('memory_search', { query: 'kangaroo hovercraft' });
-  const body = payload(result);
-
-  assert.equal(body['count'], 0);
-  assert.deepEqual(body['hits'], []);
-  assert.match(prose(result), /No entries/u);
+  assert.ok(success(found).includes(entry.id), 'a parent scope search reaches a nested entry');
+  const none = await harness.call('memory_search', { query: 'kangaroo', scope: 'agency' });
+  assert.match(success(none), /No entries in scope agency/u);
 
   harness.close();
 });
@@ -222,13 +218,12 @@ test('recall reports the budget it used and never exceeds it', async () => {
     entryScope: 'agency/engineering',
     budgetBytes: budget
   });
-  const body = payload(result);
-  const used = body['usedBytes'] as number;
+  const body = JSON.parse(success(result)) as { usedBytes: number; hits: unknown[] };
+  const used = body.usedBytes;
 
   assert.ok(used > 0 && used <= budget, `usedBytes ${used} must sit inside the budget ${budget}`);
-  assert.ok((body['hits'] as unknown[]).length > 0);
+  assert.ok(body.hits.length > 0);
   assert.equal(Buffer.byteLength(prose(result), 'utf8'), used);
-  assert.deepEqual(JSON.parse(prose(result)), body);
 
   harness.close();
 });
@@ -241,8 +236,9 @@ test('recall on an empty store says so rather than failing', async () => {
     entryScope: 'agency'
   });
 
-  assert.deepEqual(payload(result)['hits'], []);
-  assert.equal(payload(result)['missingSupport'], 'unknown');
+  const packet = JSON.parse(success(result)) as { hits: unknown[]; missingSupport: string };
+  assert.deepEqual(packet.hits, []);
+  assert.equal(packet.missingSupport, 'unknown');
 
   harness.close();
 });
@@ -320,7 +316,7 @@ test('a store failure is an error result too, with the reason in it', async () =
   harness.close();
 });
 
-test('an unknown tool name lists the nine instead of throwing', async () => {
+test('an unknown tool name lists the real ones instead of throwing', async () => {
   const harness = openHarness();
   const result = await harness.call('memory_delete_everything', {});
 
@@ -333,23 +329,24 @@ test('an unknown tool name lists the nine instead of throwing', async () => {
   harness.close();
 });
 
-test('memory_stats accepts no arguments, including none at all', async () => {
+test('memory_stats counts top-level scopes first and opens one of them on request', async () => {
   const harness = openHarness();
   await writeEntry(harness);
-  await writeEntry(harness, {
-    scope: 'personal/health',
-    title: 'Sleep',
-    body: 'Sleep is the first lever.'
-  });
+  await writeEntry(harness, { scope: 'agency' });
+  await writeEntry(harness, { scope: 'agency/engineering/api' });
+  await writeEntry(harness, { scope: 'agency_two' });
 
   for (const args of [undefined, null, {}]) {
-    const result = (await getTool('memory_stats')?.run(harness.context, args)) as ToolResult;
-    const body = payload(result);
-    assert.equal(body['entries'], 2);
-    assert.deepEqual(body['scopes'], { 'agency/engineering': 1, 'personal/health': 1 });
-    assert.equal(body['origin'], 'test-machine');
-    assert.match(prose(result), /2 entries/u);
+    const text = success((await getTool('memory_stats')?.run(harness.context, args)) as ToolResult);
+    assert.match(text, /^4 entries.*Origin test-machine/u);
+    assert.match(text, /^agency 3 in 3 scopes$/mu);
+    assert.match(text, /^agency_two 1$/mu);
+    assert.ok(!text.includes('engineering'));
   }
+  const inside = success(await harness.call('memory_stats', { scope: 'agency' }));
+  assert.match(inside, /^agency\/engineering 2 in 2 scopes$/mu);
+  assert.match(inside, /^agency 1$/mu);
+  assert.ok(!inside.includes('agency_two'));
 
   harness.close();
 });
@@ -372,20 +369,14 @@ test('neighbors reports direction from the point of view of the entry asked abou
   });
   assert.match(prose(linked), /-\[refers_to\]->/u);
 
-  const outward = payload(await harness.call('memory_neighbors', { id: from.id }));
-  const outNeighbors = outward['neighbors'] as { direction: string; kind: string; entry: Entry }[];
-  assert.equal(outNeighbors[0]?.direction, 'out');
-  assert.equal(outNeighbors[0]?.kind, 'refers_to', 'the edge kind, not the entry kind');
-  assert.equal(outNeighbors[0]?.entry.id, to.id);
-
-  const inward = payload(await harness.call('memory_neighbors', { id: to.id }));
-  const inNeighbors = inward['neighbors'] as { direction: string; entry: Entry }[];
-  assert.equal(inNeighbors[0]?.direction, 'in');
-  assert.equal(inNeighbors[0]?.entry.id, from.id);
+  const outward = success(await harness.call('memory_neighbors', { id: from.id }));
+  assert.ok(outward.includes(`out [refers_to] fact ${to.id}`), 'the edge kind and direction');
+  assert.ok(!outward.includes(to.body), 'bodies are read on request');
+  const inward = success(await harness.call('memory_neighbors', { id: to.id }));
+  assert.ok(inward.includes(`in [refers_to] decision ${from.id}`));
 
   const alone = await harness.call('memory_neighbors', { id: (await writeEntry(harness)).id });
-  assert.equal(payload(alone)['count'], 0);
-  assert.match(prose(alone), /no links yet/u);
+  assert.match(success(alone), /no links yet/u);
 
   harness.close();
 });
@@ -394,18 +385,13 @@ test('feedback moves trust and says where it landed', async () => {
   const harness = openHarness();
   const entry = await writeEntry(harness);
 
-  const up = payload(
-    await harness.call('memory_feedback', {
-      entryId: entry.id,
-      verdict: 'helpful',
-      note: 'held up'
-    })
-  );
-  assert.equal((up['entry'] as Entry).trust, 0.6);
+  const rate = async (verdict: string, note: string | null = null) =>
+    success(await harness.call('memory_feedback', { entryId: entry.id, verdict, note }));
+  assert.match(await rate('helpful', 'held up'), /Trust is now 0\.60/u);
+  assert.equal(harness.store.get(entry.id)?.trust, 0.6);
 
-  const down = await harness.call('memory_feedback', { entryId: entry.id, verdict: 'unhelpful' });
-  assert.ok((payload(down)['entry'] as Entry).trust < 0.6);
-  assert.match(prose(down), /Trust is now/u);
+  await rate('unhelpful');
+  assert.ok((harness.store.get(entry.id)?.trust ?? 1) < 0.6);
   assert.ok(harness.store.get(entry.id) !== null, 'a distrusted entry is still there');
 
   harness.close();
@@ -425,37 +411,28 @@ test('reflect gathers material first, then records the synthesis it is handed', 
   });
 
   const gathered = await harness.call('memory_reflect', { scope: 'agency/engineering' });
-  const gatherBody = payload(gathered);
-  assert.equal(gatherBody['mode'], 'gather');
-  assert.equal(gatherBody['count'], 2);
-  assert.match(prose(gathered), /No insight written yet/u);
+  assert.match(success(gathered), /2 entries\. No insight written yet/u);
   assert.match(
     prose(gathered),
     /does not generate answers/u,
     'the server says plainly that it does not think'
   );
 
-  const sources = (gatherBody['entries'] as Entry[]).map((entry) => entry.id);
+  const sources = harness.store.allEntries().map((entry) => entry.id);
+  const missing = `mem_${'0'.repeat(26)}`;
   const written = await harness.call('memory_reflect', {
     scope: 'agency/engineering',
     insight: 'The database is the wrong unit of sync; the text snapshot is the right one.',
-    sources
+    sources: [...sources, missing]
   });
-  const writeBody = payload(written);
-
-  assert.equal(writeBody['mode'], 'write');
-  const insight = writeBody['entry'] as Entry;
-  assert.equal(insight.kind, 'insight', 'insight entries are written here and nowhere else');
+  const insight = harness.store.allEntries().find((entry) => entry.kind === 'insight');
+  assert.ok(insight, 'insight entries are written here and nowhere else');
+  assert.match(success(written), new RegExp(`${insight.id}.*linked to 2 entries`, 'u'));
+  assert.ok(success(written).includes(`Not found: ${missing}`), 'a wrong source is reported');
   assert.equal(insight.scope, 'agency/engineering');
-  assert.equal(
-    (writeBody['edges'] as unknown[]).length,
-    2,
-    'the insight is linked to what it came from'
-  );
-  assert.deepEqual(writeBody['linkErrors'], []);
 
-  const links = payload(await harness.call('memory_neighbors', { id: insight.id }));
-  assert.equal(links['count'], 2, 'the reasoning stays traceable from the insight');
+  const links = success(await harness.call('memory_neighbors', { id: insight.id }));
+  assert.match(links, /has 2 links/u, 'the reasoning stays traceable from the insight');
 
   const empty = await harness.call('memory_reflect', { scope: 'personal/nothing' });
   assert.match(prose(empty), /nothing to reflect on yet/u);

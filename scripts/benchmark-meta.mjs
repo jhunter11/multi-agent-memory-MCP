@@ -5,7 +5,7 @@ const store = createStore(':memory:');
 try {
   const fixture = seedSyntheticBenchmark(store, 350);
   const results = [];
-  for (const strategy of ['meta', 'fusion', 'concept', 'lexical', 'information']) {
+  for (const strategy of ['hybrid', 'lexical']) {
     const totals = {},
       top5 = {};
     let reciprocalRank = 0,
@@ -52,17 +52,17 @@ try {
       decoyContamination: decoys / fixture.cases.length
     });
   }
-  const primary = results.find((result) => result.strategy === 'meta');
+  const primary = results.find((result) => result.strategy === 'hybrid');
   for (const metric of ['direct', 'oneHop', 'twoHop', 'negativeAbstention'])
-    assert.equal(primary[metric], 1, 'Meta fixture regression: ' + metric);
+    assert.equal(primary[metric], 1, 'Fixture regression: ' + metric);
   assert.equal(primary.decoyContamination, 0);
   console.log(
     JSON.stringify(
       {
-        schema: 'meta-synthetic-benchmark/v1',
+        schema: 'meta-synthetic-benchmark/v2',
         fixture: fixture.counts,
         limitation:
-          'Synthetic lexical graph fixture with local vectors disabled; not proof of general retrieval or answer quality.',
+          'Synthetic word and link fixture without local models. It is not proof of general retrieval or answer quality.',
         results
       },
       null,

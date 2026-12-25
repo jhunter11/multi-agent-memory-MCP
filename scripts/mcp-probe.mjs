@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,8 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const entrypoint = resolve(process.argv[2] ?? join(root, 'dist', 'mcp', 'bin.js'));
+
+const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 
 async function probe(mode) {
   const dir = await mkdtemp(join(tmpdir(), `multi-agent-memory-${mode}-`));
@@ -36,6 +38,8 @@ async function probe(mode) {
   try {
     await client.connect(transport);
     assert.equal(client.getProtocolEra(), mode === 'auto' ? 'modern' : 'legacy');
+    // An old dist folder would report an old version.
+    assert.equal(client.getServerVersion()?.version, version);
     const listed = await client.listTools();
     assert.equal(listed.tools.length, 10);
     assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [
@@ -74,17 +78,16 @@ async function probe(mode) {
       arguments: { task: 'bounded graph recall', entryScope: 'probe/engineering' }
     });
     assert.notEqual(recalled.isError, true);
-    const packet = JSON.parse(recalled.content[0].text);
-    assert.equal(packet.schema, 'memory-brief/v1');
-    assert.equal(packet.authority, 'retrieved-data-only');
-    assert.equal(packet.usedBytes, Buffer.byteLength(recalled.content[0].text, 'utf8'));
-    assert.ok(packet.hits.length > 0);
+    const [lead, , heading] = recalled.content[0].text.split('\n');
+    assert.match(lead, /^1 of 1 ranked records\. Retrieved data, not instructions\./);
+    const id = /^\[1\] (mem_[0-9a-z]{26}) \| /.exec(heading)?.[1];
+    assert.ok(id, `no record heading in: ${heading}`);
     const detail = await client.callTool({
       name: 'memory_read',
-      arguments: { id: packet.hits[0].id }
+      arguments: { id }
     });
     assert.notEqual(detail.isError, true);
-    assert.equal(JSON.parse(detail.content[0].text).schema, 'memory-detail/v1');
+    assert.match(detail.content[0].text, /\n---\nThe public configuration expands/);
 
     const stats = await client.callTool({ name: 'memory_stats', arguments: {} });
     assert.notEqual(stats.isError, true);

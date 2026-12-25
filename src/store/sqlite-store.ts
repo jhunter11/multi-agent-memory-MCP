@@ -22,10 +22,21 @@ import type {
   SearchHit
 } from '../contracts.js';
 import { newEntryId, newFeedbackId } from './id.js';
-import { MetaIndex, digest, terms, type MetaPacket, type VectorInput } from './meta.js';
-import { LocalVectors, readMetaSettings } from './vectors.js';
-import { compactPacket } from './compact.js';
+import type { Finding, Findings } from './compact.js';
+import { evidencePacket, type MetaPacket } from './evidence.js';
+import { loadLocalModels, type LocalModels, type Reader } from './local-models.js';
+import { isDamage, PassageIndex, similarities, type PassageText } from './passage-index.js';
 import { outdatedQueueEvents, QUEUE_SCOPE, type QueueRow } from './queue.js';
+import {
+  adjacency,
+  rank,
+  RESULT_LIMIT,
+  type RankedHit,
+  type RankRecord,
+  type Stage
+} from './ranking.js';
+import { readMetaSettings, type MetaSettings } from './settings.js';
+import { allWords, coverage, cutPassages, terms, type Span } from './text.js';
 import {
   applySchema,
   FTS_WEIGHT_BODY,
@@ -45,6 +56,12 @@ export type ListScopeArgs = z.input<typeof ListScopeInputSchema>;
 export interface SqliteMemoryStoreOptions {
   /** A file path, or `:memory:` for a database that lives only in this process. */
   dbPath: string;
+  /** Replaces the local model files. Tests use it. */
+  models?: LocalModels;
+  /** Loads the model files. The shared recall process also allows the graphics card. */
+  loadModels?: (modelRoot: string) => Promise<LocalModels>;
+  /** The model folder, in place of the one that the environment or the settings name. */
+  modelRoot?: string;
 }
 
 // --- Ranking constants ------------------------------------------------------
@@ -82,6 +99,10 @@ const CANDIDATE_MULTIPLE = 20;
 const RECALL_CANDIDATES = 200;
 /** Query words past this point add noise, not recall. */
 const MAX_QUERY_TERMS = 24;
+/** How long one recall may spend on vectors for new records. Setup has no limit. */
+const SYNC_BUDGET_MS = 1_500;
+/** With more missing vectors than this, recall cannot catch up soon and names the setup script. */
+const SETUP_BACKLOG = 200;
 
 export type ScopeRelation = 'none' | 'exact' | 'descendant' | 'ancestor' | 'sibling' | 'unrelated';
 
@@ -110,6 +131,60 @@ interface EntryRow {
 
 interface RankedRow extends EntryRow {
   bm: number;
+}
+
+/** What ranking reads of every record. The body stays on disk. */
+interface LightRow extends RankRecord {
+  kind: string;
+  tags: string;
+  stamp: string;
+}
+
+/** What ranking needs to know about the whole store. It changes only when the database does. */
+interface View {
+  version: string;
+  records: LightRow[];
+  links: Map<string, Edge[]>;
+  /** Earlier task events. Search, read and list still return them. */
+  outdated: ReadonlySet<string>;
+  replaced: ReadonlySet<string>;
+}
+const NONE: ReadonlySet<string> = new Set();
+
+interface FindRequest {
+  query: string;
+  settings: MetaSettings;
+  strategy: 'hybrid' | 'lexical';
+  /** Raises near records and excludes nothing. */
+  nearScope: string | null;
+  maxHops: number;
+  graphDecay: number;
+  includeSuperseded: boolean;
+  /** Leaves out earlier events of queue tasks. */
+  hideOutdated: boolean;
+  allow?: (record: LightRow) => boolean;
+  wordsOnly?: boolean;
+}
+
+interface Found {
+  hits: RankedHit[];
+  entries: Map<string, Entry>;
+  /** The passage of a record that matched best. */
+  passage: (entry: Entry) => Span;
+  links: Map<string, Edge[]>;
+  outdated: ReadonlySet<string>;
+  weights: Map<string, number>;
+  status: string;
+  /** What did not work, for the reader. Null when everything worked. */
+  note: string | null;
+}
+
+interface Engine {
+  root: string;
+  models: LocalModels;
+  index: PassageIndex;
+  /** The view whose texts all have vectors. */
+  synced?: string;
 }
 
 interface EdgeRow {
@@ -412,6 +487,10 @@ function scopeFilter(scope: string): { sql: string; params: unknown[] } {
   };
 }
 
+function warn(what: string, error: unknown): void {
+  process.stderr.write(`${what}: ${error instanceof Error ? error.message : String(error)}\n`);
+}
+
 function isNewer(incoming: string, stored: string): boolean {
   const a = Date.parse(incoming);
   const b = Date.parse(stored);
@@ -422,9 +501,14 @@ function isNewer(incoming: string, stored: string): boolean {
 // --- The store --------------------------------------------------------------
 
 export class SqliteMemoryStore implements MemoryStore {
-  private readonly vectors: LocalVectors;
   private readonly dbPath: string;
-  private metaIndex?: { signature: string; index: MetaIndex };
+  private readonly fixedModels: LocalModels | undefined;
+  private readonly loadModels: (modelRoot: string) => Promise<LocalModels>;
+  private readonly modelRoot: string | undefined;
+  private engine: Engine | undefined;
+  private seen: View | undefined;
+  /** Recalls in one process take turns, because they share the passage index. */
+  private turn: Promise<unknown> = Promise.resolve();
   private readonly db: Db;
   private readonly writeTx: (input: unknown) => Entry;
   private readonly feedbackTx: (
@@ -435,7 +519,9 @@ export class SqliteMemoryStore implements MemoryStore {
 
   constructor(options: SqliteMemoryStoreOptions) {
     this.dbPath = options.dbPath;
-    this.vectors = new LocalVectors(options.dbPath);
+    this.fixedModels = options.models;
+    this.loadModels = options.loadModels ?? loadLocalModels;
+    this.modelRoot = options.modelRoot;
     const db = new DatabaseConstructor(options.dbPath);
     try {
       // WAL lets a reader and a writer work at once. An in-memory database reports
@@ -461,75 +547,407 @@ export class SqliteMemoryStore implements MemoryStore {
     return readSchemaVersion(this.db);
   }
 
-  /** A coherent SQLite snapshot, followed by local inference and evidence packing. */
+  /** The full evidence packet of a recall, for diagnostics. */
   async recallMeta(input: RecallArgs): Promise<MetaPacket> {
-    const { q, index, hits, vectorStatus } = await this.rankedRecall(input);
-    return index.pack(q, hits, vectorStatus);
+    const { q, found } = await this.findForRecall(input);
+    return evidencePacket(q, found.hits, found.entries, found.links, found.status);
   }
 
-  async recallBrief(input: RecallArgs, limit: number, previewChars: number) {
-    const { q, index, hits } = await this.rankedRecall(input);
-    return compactPacket(
-      hits.map((h) => ({
-        entry: index.byId.get(h.id)!,
-        hasConflicts: (index.adjacency.get(h.id) ?? []).some((e) => e.kind === 'contradicts')
-      })),
-      q.budgetBytes,
-      limit,
-      previewChars
-    );
+  /** The best records for a task, each with its best passage. */
+  async recallFindings(input: RecallArgs, limit: number): Promise<Findings> {
+    return this.findings((await this.findForRecall(input)).found, limit);
   }
 
-  private async rankedRecall(input: RecallArgs) {
-    const q = RecallInputSchema.parse(input);
+  /** Same ranking as recall, but every result matches a query word and passes the filters. */
+  async searchFindings(input: SearchArgs): Promise<Findings> {
+    const q = SearchInputSchema.parse(input);
+    const wanted = normalizeTags(q.tags);
     const settings = await readMetaSettings(this.dbPath);
-    if (q.strategy === 'auto') q.strategy = settings.strategy ?? 'meta';
-    const snapshot = this.db.transaction(() => {
-      const hidden = q.includeSuperseded ? new Set<string>() : this.outdatedQueueEvents();
+    const found = await this.find({
+      query: q.query,
+      settings,
+      strategy: settings.strategy === 'lexical' ? 'lexical' : 'hybrid',
+      nearScope: q.scope,
+      maxHops: 0,
+      graphDecay: 0,
+      includeSuperseded: q.includeSuperseded,
+      hideOutdated: false,
+      wordsOnly: true,
+      allow: (r) =>
+        (q.scope === null || r.scope === q.scope || r.scope.startsWith(q.scope + '/')) &&
+        (q.kinds.length === 0 || q.kinds.includes(r.kind as EntryKind)) &&
+        (wanted.length === 0 || wanted.every((tag) => parseTags(r.tags).includes(tag)))
+    });
+    return this.findings(found, q.limit);
+  }
+
+  /**
+   * The records that fit a message of a user, who works in no scope and asked for nothing.
+   * The agent has already seen some of them.
+   */
+  async messageFindings(text: string, seen: ReadonlySet<string>, limit: number): Promise<Findings> {
+    const settings = await readMetaSettings(this.dbPath);
+    const found = await this.find({
+      query: text,
+      settings,
+      strategy: settings.strategy === 'lexical' ? 'lexical' : 'hybrid',
+      nearScope: null,
+      maxHops: 0,
+      graphDecay: 0,
+      includeSuperseded: false,
+      hideOutdated: true
+    });
+    const hits = found.hits.filter((hit) => !seen.has(hit.id));
+    return this.findings({ ...found, hits }, limit);
+  }
+
+  private findings(found: Found, limit: number): Findings {
+    const hits = found.hits.slice(0, limit).map(({ id, via, relevance }): Finding => {
+      const entry = found.entries.get(id)!;
       return {
-        entries: this.readableEntries(),
-        edges: this.allEdges(),
-        hidden,
-        lexical: this.metaLexical(q.task, q.includeSuperseded, hidden)
+        entry,
+        passage: found.passage(entry),
+        conflicts: (found.links.get(id) ?? [])
+          .filter((e) => e.kind === 'contradicts')
+          .map((e) => (e.fromId === id ? e.toId : e.fromId)),
+        outdated: found.outdated.has(id),
+        inherited: via.includes('replaced-text'),
+        relevance
       };
+    });
+    const total = `${found.hits.length}${found.hits.length === RESULT_LIMIT ? '+' : ''}`;
+    return { hits, total, weights: found.weights, note: found.note };
+  }
+
+  private async findForRecall(input: RecallArgs) {
+    const parsed = RecallInputSchema.parse(input);
+    const settings = await readMetaSettings(this.dbPath);
+    const named = parsed.strategy === 'auto' ? settings.strategy : parsed.strategy;
+    // A settings file can hold an older name. Those rankings became the hybrid one.
+    const strategy: FindRequest['strategy'] = named === 'lexical' ? 'lexical' : 'hybrid';
+    const q = { ...parsed, strategy };
+    const found = await this.find({
+      query: q.task,
+      settings,
+      strategy,
+      nearScope: q.entryScope,
+      maxHops: q.maxHops,
+      graphDecay: q.graphDecay,
+      includeSuperseded: q.includeSuperseded,
+      hideOutdated: !q.includeSuperseded
+    });
+    return { q, found };
+  }
+
+  private find(request: FindRequest): Promise<Found> {
+    return this.inTurn(() => this.findNow(request));
+  }
+
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.turn.then(work);
+    this.turn = run.catch(() => undefined);
+    return run;
+  }
+
+  private async findNow(request: FindRequest): Promise<Found> {
+    const problems: string[] = [];
+    const load = () =>
+      request.strategy === 'lexical' ? undefined : this.openEngine(request.settings, problems);
+    // Models load while SQLite reads. A search waits, because without a word match it needs none.
+    const loading = request.wordsOnly ? undefined : load();
+    const { view, words, lexical, weights } = this.db.transaction(() => {
+      const view = this.view();
+      const match = (words: string[]) =>
+        this.wordMatches(
+          words,
+          request.includeSuperseded ? NONE : view.replaced,
+          request.hideOutdated ? view.outdated : NONE
+        );
+      let words = terms(request.query).slice(0, MAX_QUERY_TERMS);
+      let lexical = match(words);
+      if (request.wordsOnly && !lexical.size) {
+        // "C compiler" can still match "C".
+        words = allWords(request.query).slice(0, MAX_QUERY_TERMS);
+        lexical = match(words);
+      }
+      return { view, words, lexical, weights: this.wordWeights(words, view.records.length) };
     })();
-    let vector: VectorInput;
-    try {
-      vector =
-        q.strategy === 'lexical'
-          ? { records: new Map(), query: [], status: 'disabled: lexical strategy' }
-          : await this.vectors.recall(snapshot.entries, q.task);
-    } catch (error) {
-      process.stderr.write(
-        `Local vectors unavailable: ${error instanceof Error ? error.message : String(error)}\n`
-      );
-      vector = {
-        records: new Map(),
-        query: [],
-        status: 'unavailable: lexical-concept fallback; inspect server stderr'
-      };
+    const { records, links, outdated } = view;
+
+    const engine = await (request.wordsOnly && lexical.size ? load() : loading);
+    let question: Float32Array | undefined;
+    if (engine && words.length)
+      try {
+        if (engine.synced !== view.version) {
+          const newestFirst = [...records].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+          const { pending } = await engine.index.sync(
+            newestFirst,
+            (ids) => this.texts(ids),
+            SYNC_BUDGET_MS
+          );
+          if (!pending) engine.synced = view.version;
+          else
+            problems.push(
+              `${pending} of ${records.length} records have no vectors yet and rank by words only.` +
+                (pending > SETUP_BACKLOG ? ' Run scripts/prepare-meta.mjs to build them.' : '')
+            );
+        }
+        [question] = await engine.models.embed([request.query]);
+      } catch (error) {
+        warn('Local models failed', error);
+        this.closeEngine(error);
+        problems.push('The local models failed, so these are word matches only.');
+      }
+
+    const vectors = question ? engine!.index.vectors : undefined;
+    let dense: Map<string, number> | undefined;
+    if (vectors) {
+      dense = new Map();
+      for (const { id } of records) {
+        const own = vectors.get(id);
+        if (own) dense.set(id, Math.max(...similarities(question!, own)));
+      }
     }
-    const signature = digest(JSON.stringify([snapshot.entries, snapshot.edges, vector.status]));
-    if (this.metaIndex?.signature !== signature)
-      this.metaIndex = {
-        signature,
-        index: new MetaIndex(snapshot.entries, snapshot.edges, vector.records)
-      };
-    const index = this.metaIndex.index;
+    /** The passage numbers of a record, best fit to the query first. */
+    const nearest = (id: string, readBody: () => string): number[] => {
+      const own = vectors?.get(id);
+      let scores: number[];
+      if (own) scores = similarities(question!, own);
+      else {
+        const body = readBody();
+        scores = cutPassages(body).map((span) => coverage(body.slice(...span), weights));
+      }
+      return scores.map((_, n) => n).sort((a, b) => scores[b]! - scores[a]!);
+    };
+    /** The passage numbers that the last reader saw, best first. */
+    const read = new Map<string, number[]>();
+    const hits = await rank({
+      records,
+      links,
+      terms: words,
+      lexical,
+      dense,
+      scope: request.nearScope,
+      now: Date.now(),
+      maxHops: request.maxHops,
+      graphDecay: request.graphDecay,
+      includeSuperseded: request.includeSuperseded,
+      hidden: request.hideOutdated ? outdated : NONE,
+      ...(request.allow ? { allow: (r: RankRecord) => request.allow!(r as LightRow) } : {}),
+      wordsOnly: request.wordsOnly ?? false,
+      stages: question && this.stages(engine!, request.query, nearest, read, problems)
+    });
+    const entries = this.entriesById(hits.map((h) => h.id));
+    const method =
+      request.strategy === 'lexical'
+        ? 'disabled: lexical strategy'
+        : question
+          ? `local passages ${engine!.models.key}`
+          : 'unavailable';
+    const note = problems.length ? problems.join(' ') : null;
     return {
-      q,
-      index,
-      hits: index.rank(
-        q,
-        snapshot.lexical,
-        vector.query.length ? vector : undefined,
-        snapshot.hidden
-      ),
-      vectorStatus: vector.status
+      hits: hits.filter((h) => entries.has(h.id)),
+      entries,
+      passage: ({ id, body }) => {
+        const cuts = cutPassages(body);
+        return cuts[(read.get(id) ?? nearest(id, () => body))[0]!] ?? cuts[0]!;
+      },
+      links,
+      outdated,
+      weights,
+      status: note ? `${method}: ${note}` : method,
+      note
     };
   }
 
-  /** Earlier task events. Search, read and list still return them. */
+  /** One ranking stage for each reader. After a failure the order stays as it is. */
+  private stages(
+    { index, models }: Engine,
+    query: string,
+    nearest: (id: string, readBody: () => string) => number[],
+    read: Map<string, number[]>,
+    problems: string[]
+  ): Stage[] {
+    const question = models.tokenize(query);
+    const texts = (ids: string[]) => this.texts(ids);
+    return models.readers.map((reader: Reader) => ({
+      depth: reader.depth,
+      weight: reader.weight,
+      absolute: reader.absolute,
+      read: async (ids) => {
+        try {
+          const tokens = index.tokens(ids, texts);
+          const pairs = ids.flatMap((id) =>
+            (read.get(id) ?? nearest(id, () => texts([id])[0]?.body ?? ''))
+              .slice(0, reader.passages)
+              .flatMap((n) => {
+                const text = tokens.get(id)?.[n];
+                return text ? [{ id, n, text }] : [];
+              })
+          );
+          const values = await reader.score(
+            question,
+            pairs.map((p) => p.text)
+          );
+          const scored = new Map<string, { n: number; value: number }[]>();
+          values.forEach((value, i) => {
+            const { id, n } = pairs[i]!;
+            scored.set(id, [...(scored.get(id) ?? []), { n, value }]);
+          });
+          const best = new Map<string, number>();
+          for (const [id, passages] of scored) {
+            passages.sort((a, b) => b.value - a.value);
+            read.set(
+              id,
+              passages.map((p) => p.n)
+            );
+            best.set(id, passages[0]!.value);
+          }
+          return best;
+        } catch (error) {
+          warn('Local reranker failed', error);
+          problems.push('The reranker failed, so the order is less exact.');
+          return null;
+        }
+      }
+    }));
+  }
+
+  /** Loads the models and the index once. Without them, recall ranks by words and says so. */
+  private async openEngine(
+    settings: MetaSettings,
+    problems: string[]
+  ): Promise<Engine | undefined> {
+    const root = this.fixedModels
+      ? 'fixed'
+      : (this.modelRoot ?? process.env.MULTI_AGENT_MEMORY_MODEL_ROOT ?? settings.modelRoot);
+    if (!root) {
+      problems.push('No local model is set up, so these are word matches only.');
+      return undefined;
+    }
+    try {
+      if (this.engine?.root !== root || this.engine.index.damaged) {
+        const models = this.fixedModels ?? (await this.loadModels(root));
+        if (!this.db.open) throw new Error('the store closed during a recall');
+        this.closeEngine();
+        const path = this.dbPath === ':memory:' ? this.dbPath : this.dbPath + '.passages.sqlite';
+        this.engine = { root, models, index: PassageIndex.open(path, models) };
+      } else if (this.engine.index.load()) delete this.engine.synced;
+    } catch (error) {
+      this.closeEngine(error);
+      warn('Local models or the passage index are unavailable', error);
+      problems.push(
+        'The local models or the passage index are unavailable, so these are word matches only. The server log has the reason.'
+      );
+      return undefined;
+    }
+    if (!this.engine.models.readers.length)
+      problems.push('The reranker is not installed, so the order is less exact.');
+    return this.engine;
+  }
+
+  /** The next recall opens the index again. That repairs a damaged one. */
+  private closeEngine(error?: unknown): void {
+    if (isDamage(error)) this.engine?.index.close(true);
+    else this.engine?.index.close();
+    this.engine = undefined;
+  }
+
+  /** Loads everything that a recall needs, so that the first one does not wait. */
+  warm(): Promise<void> {
+    return this.inTurn(async () => {
+      this.db.transaction(() => this.view())();
+      const settings = await readMetaSettings(this.dbPath);
+      if (settings.strategy !== 'lexical') await this.openEngine(settings, []);
+    });
+  }
+
+  /** Builds or refreshes every passage vector. Setup calls it; recall keeps it current. */
+  async prepare(): Promise<{ embedded: number; removed: number; problems: string[] }> {
+    for (let attempt = 0; ; attempt++) {
+      const problems: string[] = [];
+      const engine = await this.openEngine(await readMetaSettings(this.dbPath), problems);
+      if (!engine) return { embedded: 0, removed: 0, problems };
+      try {
+        if (!engine.index.isSound()) {
+          engine.index.damaged = true;
+          if (!attempt) continue;
+        }
+        const rows = this.lightRows();
+        const removed = engine.index.prune(new Set(rows.map((r) => r.id)));
+        const { embedded } = await engine.index.sync(rows, (ids) => this.texts(ids), Infinity);
+        if (engine.models.readers.length)
+          engine.index.tokens(engine.index.withoutTokens(), (ids) => this.texts(ids));
+        const missing = rows.length - engine.index.saved();
+        if (missing > 0)
+          problems.push(
+            `${missing} of ${rows.length} records have no saved vectors. Run it again.`
+          );
+        return { embedded, removed, problems };
+      } catch (error) {
+        if (!isDamage(error) || attempt) throw error;
+        engine.index.close(true);
+        this.engine = undefined;
+      }
+    }
+  }
+
+  /**
+   * Reads the view again only after a commit, here or in another process. The first
+   * statement of a transaction must be this one, so that the view fits the rest.
+   */
+  private view(): View {
+    const others = this.db.pragma('data_version', { simple: true });
+    const own = this.db.prepare('SELECT total_changes()').pluck().get();
+    const version = `${others}:${own}`;
+    if (this.seen?.version === version) return this.seen;
+    const records = this.lightRows();
+    return (this.seen = {
+      version,
+      records,
+      links: adjacency(this.allEdges()),
+      outdated: this.outdatedQueueEvents(),
+      replaced: new Set(records.flatMap((r) => (r.supersededBy ? r.id : [])))
+    });
+  }
+
+  private lightRows(): LightRow[] {
+    return this.db
+      .prepare(
+        `SELECT id, kind, scope, trust, tags, created_at AS createdAt, updated_at AS updatedAt,
+                superseded_by AS supersededBy,
+                updated_at || '|' || octet_length(title) || '|' || octet_length(body) AS stamp
+         FROM entries`
+      )
+      .all() as LightRow[];
+  }
+
+  private texts(ids: readonly string[]): PassageText[] {
+    const rows = this.db
+      .prepare('SELECT id, title, body FROM entries WHERE id IN (SELECT value FROM json_each(?))')
+      .all(JSON.stringify(ids)) as PassageText[];
+    // The caller chose an order, for example newest first. SQL returned another one.
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  /** Recall skips a row that breaks the schema, so one bad row cannot stop every recall. */
+  private entriesById(ids: readonly string[]): Map<string, Entry> {
+    const rows = this.db
+      .prepare(
+        `SELECT ${ENTRY_COLUMNS} FROM entries e WHERE e.id IN (SELECT value FROM json_each(?))`
+      )
+      .all(JSON.stringify(ids)) as EntryRow[];
+    const out = new Map<string, Entry>();
+    for (const row of rows)
+      try {
+        out.set(row.id, rowToEntry(row));
+      } catch {
+        process.stderr.write(`Recall skipped an unreadable entry: ${row.id}\n`);
+      }
+    return out;
+  }
+
   private outdatedQueueEvents(): Set<string> {
     return outdatedQueueEvents(
       this.db
@@ -538,28 +956,34 @@ export class SqliteMemoryStore implements MemoryStore {
     );
   }
 
-  metaLexical(
-    task: string,
-    includeSuperseded = false,
-    hidden: ReadonlySet<string> = new Set()
+  /** Word match of every record, 1 for the best current record. Title and body weigh the same. */
+  private wordMatches(
+    words: readonly string[],
+    replaced: ReadonlySet<string>,
+    hidden: ReadonlySet<string>
   ): Map<string, number> {
-    const words = terms(task).slice(0, 24);
     if (!words.length) return new Map();
-    const query = words.map((w) => `"${w.replaceAll('"', '""')}"`).join(' OR ');
-    const rows = this.db
-      .prepare(
-        `SELECT e.id, bm25(entries_fts, 0, 5, 1) AS bm, e.superseded_by IS NOT NULL AS replaced FROM entries_fts JOIN entries e ON e.id = entries_fts.id WHERE entries_fts MATCH ? ORDER BY bm, e.id LIMIT ${8000 + hidden.size}`
-      )
-      .all(query)
-      .filter((row) => !hidden.has((row as { id: string }).id)) as {
-      id: string;
-      bm: number;
-      replaced: number;
-    }[];
+    const rows = (
+      this.db
+        .prepare('SELECT id, bm25(entries_fts, 0, 1, 1) FROM entries_fts WHERE entries_fts MATCH ?')
+        .raw()
+        .all(matchExpression(words)) as [id: string, bm: number][]
+    ).filter(([id]) => !hidden.has(id));
     // Current entries set the scale. A replaced entry can match better, but counts as 1 at most.
-    const scale = rows.filter((r) => includeSuperseded || !r.replaced);
-    const best = Math.max(0, ...(scale.length ? scale : rows).map((r) => -r.bm)) || 1;
-    return new Map(rows.map((r) => [r.id, Math.min(1, Math.max(0, -r.bm) / best)]));
+    const current = rows.filter(([id]) => !replaced.has(id));
+    const best = (current.length ? current : rows).reduce((m, [, bm]) => Math.max(m, -bm), 0) || 1;
+    return new Map(rows.map(([id, bm]) => [id, Math.min(1, Math.max(0, -bm) / best)]));
+  }
+
+  /** How rare each query word is in the store. Excerpts prefer the rare ones. */
+  private wordWeights(words: readonly string[], total: number): Map<string, number> {
+    const uses = this.db.prepare('SELECT count(*) AS n FROM entries_fts WHERE entries_fts MATCH ?');
+    return new Map(
+      words.map((word) => {
+        const { n } = uses.get(matchExpression([word])) as { n: number };
+        return [word, Math.log2((total + 1) / (n + 1)) + 0.01];
+      })
+    );
   }
 
   // --- Writing --------------------------------------------------------------
@@ -1031,21 +1455,6 @@ export class SqliteMemoryStore implements MemoryStore {
 
   // --- Portability ----------------------------------------------------------
 
-  /** Recall skips a row that breaks the schema, so one bad row cannot stop every recall. */
-  private readableEntries(): Entry[] {
-    const rows = this.db
-      .prepare(`SELECT ${ENTRY_COLUMNS} FROM entries e ORDER BY e.id ASC`)
-      .all() as EntryRow[];
-    return rows.flatMap((row) => {
-      try {
-        return [rowToEntry(row)];
-      } catch {
-        process.stderr.write(`Recall skipped an unreadable entry: ${row.id}\n`);
-        return [];
-      }
-    });
-  }
-
   /** Ordered by id, which is ordered by time, so two exports of one store match. */
   allEntries(): Entry[] {
     const rows = this.db
@@ -1146,6 +1555,8 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   close(): void {
+    this.engine?.index.close();
+    this.engine = undefined;
     this.db.close();
   }
 }
@@ -1160,6 +1571,9 @@ export class SqliteMemoryStore implements MemoryStore {
  * know how the class is constructed, and both break loudly at compile time if
  * this signature ever changes.
  */
-export function createStore(dbPath: string): SqliteMemoryStore {
-  return new SqliteMemoryStore({ dbPath });
+export function createStore(
+  dbPath: string,
+  options: Omit<SqliteMemoryStoreOptions, 'dbPath'> = {}
+): SqliteMemoryStore {
+  return new SqliteMemoryStore({ dbPath, ...options });
 }

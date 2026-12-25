@@ -13,4 +13,7 @@ snapshots/
 Thumbs.db
 *.bak
 *.backup
+*.backup-*
+*.backup.meta.json
+*.sqlite.meta.json
 generated-client-config/

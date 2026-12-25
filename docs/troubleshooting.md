@@ -22,7 +22,38 @@ Do not copy `node_modules` from another operating system or CPU architecture.
 
 Check the edge with `memory_neighbors`. Make sure `maxHops` is at least the required path length.
 
-The public maximum is two hops. The engine skips `supersedes` edges and superseded records.
+The public maximum is two hops. Recall does not return a superseded record unless `includeSuperseded` is true.
+
+## Recall says that it uses word matches only
+
+The response names the missing part: the model folder, the models, the passage index, or the second model.
+
+Read the server stderr for the reason. Then run the setup command from [the upgrade guide](upgrade-v0.3.md).
+
+## A recall is slow on Windows
+
+The first recall after a pause starts the shared process and loads the models. This takes about three seconds. Later recalls take a fraction of a second.
+
+If every recall is slow, look for `Recall runs alone` in the server stderr. The message has the reason and the path of the log file.
+The log file is in the temporary folder, and its name starts with `multi-agent-memory-`.
+
+## Replace or restore the database on Windows
+
+The shared process keeps the database open for 30 minutes after the last recall. Close the clients and stop this process before you replace the file:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object CommandLine -like '*recall-service*' | ForEach-Object { Stop-Process -Id $_.ProcessId }
+```
+
+## Two Windows programs see different records
+
+A packaged desktop app can keep a private copy of a folder under `AppData`. New files that the app writes there are then visible only to that app.
+
+This includes the write log of SQLite. If the app and another program open the database at the same time, records can be lost.
+
+Look for a folder with the same name in `%LOCALAPPDATA%\Packages\<app>\LocalCache\Local`. If it exists, close the clients and move that folder to a backup location.
+
+A database outside `AppData` does not have this problem.
 
 ## OpenCode connects but the model does not call tools
 

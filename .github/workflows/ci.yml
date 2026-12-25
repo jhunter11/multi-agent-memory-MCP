@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Recall runs on the CPU. Without this, Linux x64 downloads CUDA files.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   verify:
     name: Node 22 / ${{ matrix.os }}

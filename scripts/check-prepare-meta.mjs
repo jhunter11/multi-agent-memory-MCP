@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { createStore } from '../dist/store/index.js';
-import { atomicJson } from '../dist/store/vectors.js';
 
 const directory = await mkdtemp(join(tmpdir(), 'memory-prepare-'));
 try {
@@ -19,10 +18,10 @@ try {
     source: 'synthetic-test'
   });
   store.close();
-  await atomicJson(path + '.meta.json', { strategy: 'lexical' });
+  await writeFile(path + '.meta.json', JSON.stringify({ strategy: 'lexical' }));
   const run = spawnSync(
     process.execPath,
-    ['scripts/prepare-meta.mjs', '--db', path, '--strategy', 'meta'],
+    ['scripts/prepare-meta.mjs', '--db', path, '--strategy', 'hybrid'],
     { encoding: 'utf8' }
   );
   assert.equal(run.status, 0, run.stderr);
@@ -33,6 +32,7 @@ try {
   assert.deepEqual(JSON.parse(await readFile(result.backup + '.meta.json', 'utf8')), {
     strategy: 'lexical'
   });
+  // Version 0.2.0 rejects a settings file with a name that it does not know.
   assert.deepEqual(JSON.parse(await readFile(path + '.meta.json', 'utf8')), { strategy: 'meta' });
   const backup = new Database(result.backup, { readonly: true });
   try {
@@ -49,8 +49,20 @@ try {
     reopened.close();
     restored.close();
   }
+  const empty = join(directory, 'models');
+  await mkdir(empty);
+  const changed = join(directory, 'changed');
+  await mkdir(join(changed, 'Xenova/all-MiniLM-L6-v2'), { recursive: true });
+  await writeFile(join(changed, 'Xenova/all-MiniLM-L6-v2/config.json'), '{}');
+  const refused = spawnSync(
+    process.execPath,
+    ['scripts/prepare-meta.mjs', '--db', path, '--model-root', changed],
+    { encoding: 'utf8' }
+  );
+  assert.match(refused.stderr, /Changed model file: .*config\.json/);
   for (const args of [
     ['--unknown'],
+    ['--db', path, '--model-root', empty],
     ['--db', path, '--strategy', 'wrong'],
     ['--db', path, '--download']
   ]) {
@@ -60,6 +72,7 @@ try {
       0
     );
   }
+  assert.deepEqual(JSON.parse(await readFile(path + '.meta.json', 'utf8')), { strategy: 'meta' });
   console.log(
     JSON.stringify({
       ok: true,
@@ -67,7 +80,8 @@ try {
       backup: 'verified',
       records: 'unchanged',
       settings: 'backed up and updated',
-      invalidArguments: 'rejected'
+      invalidArguments: 'rejected',
+      missingOrChangedModels: 'rejected, settings unchanged'
     })
   );
 } finally {

@@ -1,6 +1,6 @@
 {
   "name": "multi-agent-memory-mcp",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "Local-first bounded multi-hop memory for MCP coding agents and local LLM hosts.",
   "keywords": [
     "mcp",
@@ -43,7 +43,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "format": "prettier --write .",
@@ -54,6 +54,8 @@
     "benchmark": "node dist/cli/benchmark.js",
     "verify": "node scripts/release-gate.mjs",
     "benchmark:meta": "node scripts/benchmark-meta.mjs",
+    "benchmark:public": "node scripts/benchmark-public.mjs",
+    "report:public": "node scripts/report-public.mjs",
     "prepare:meta": "node scripts/prepare-meta.mjs"
   },
   "dependencies": {
@@ -73,10 +75,7 @@
     "typescript": "7.0.2"
   },
   "optionalDependencies": {
-    "@xenova/transformers": "2.17.2"
-  },
-  "overrides": {
-    "protobufjs": "7.6.6",
-    "sharp": "0.35.4"
+    "@huggingface/tokenizers": "0.3.0",
+    "onnxruntime-node": "1.27.0"
   }
 }

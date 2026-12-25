@@ -33,7 +33,8 @@ if [ "$node_major" -lt 22 ]; then
   exit 2
 fi
 
-if [ "$skip_install" = false ]; then npm ci; fi
+# Linux x64 would otherwise download CUDA files that recall does not use.
+if [ "$skip_install" = false ]; then ONNXRUNTIME_NODE_INSTALL=skip npm ci; fi
 npm run typecheck
 npm test
 npm run build

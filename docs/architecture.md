@@ -13,17 +13,21 @@ The storage API does not import the MCP SDK. A custom application can use the SQ
 
 ## Retrieval
 
-`memory_recall` starts with SQLite FTS5 seeds. It multiplies lexical relevance by trust and scope proximity.
+`memory_recall` and `memory_search` rank with FTS5 words, passage vectors, and a second local model that reads the best passages.
+Trust, scope, and age change a score by a small factor. See [how recall works](meta-memory.md).
 
-The engine then follows `contains`, `refers_to`, and `contradicts` edges. It skips `supersedes` edges and superseded records. The public limit is two hops.
+Recall then follows links for at most two hops. An ordinary link multiplies the score by `0.3`. The engine keeps the best path to each record.
+Search follows no links. Each result must contain a query word, or replace a record that contains one.
 
-Each hop multiplies the score by the configured graph decay. The tested default is `0.3`. The engine keeps the best path to each record.
-
-The byte budget includes complete UTF-8 records. The engine never cuts a record body.
+The server process itself holds no model. On Windows, one shared process holds the models and answers the calls of all clients.
+On other systems, each call runs in its own process, which loads the models, answers, and exits. The same happens on Windows when the shared process does not answer.
+The optional [notes hook](automatic-notes.md) asks the same shared process. It is a small program that imports no model and no database code.
 
 ## Storage
 
 SQLite runs in WAL mode with foreign keys enabled. FTS5 triggers update the text index after record changes.
+
+The passage vectors are in a second file next to the database. The server can build that file again at any time.
 
 The schema uses `PRAGMA user_version`. The store rejects an unknown schema version. It does not stamp an unknown database as current.
 

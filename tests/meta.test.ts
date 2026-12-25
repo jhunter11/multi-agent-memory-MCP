@@ -16,12 +16,13 @@ registerHooks({
 });
 const { createStore } = await import('../src/store/index.ts');
 const { EntryIdSchema } = await import('../src/contracts.ts');
-const { MetaIndex, jsonBytes, digest } = await import('../src/store/meta.ts');
-const { readMetaSettings } = await import('../src/store/vectors.ts');
+const { adjacency, rank } = await import('../src/store/ranking.ts');
+const { jsonBytes, digest } = await import('../src/store/text.ts');
+const { readMetaSettings } = await import('../src/store/settings.ts');
 const input = {
   task: 'violet launch',
   entryScope: 'tests',
-  strategy: 'meta' as const,
+  strategy: 'hybrid' as const,
   budgetBytes: 8192
 };
 const write = (s: ReturnType<typeof createStore>, title: string, scope = 'tests') =>
@@ -99,7 +100,7 @@ test('whole Unicode evidence, instruction data and envelope obey the exact byte 
   }
 });
 
-test('trust changes dense and lexical ordering; cycles and a low-trust bridge cannot amplify evidence', () => {
+test('trust changes dense and lexical ordering; cycles and a low-trust bridge cannot amplify evidence', async () => {
   const s = createStore(':memory:');
   try {
     const a = write(s, 'violet launch'),
@@ -117,28 +118,35 @@ test('trust changes dense and lexical ordering; cycles and a low-trust bridge ca
       s.relate(c.id, d.id, 'refers_to'),
       s.relate(d.id, a.id, 'refers_to')
     ];
-    const vectors = new Map([
-      [a.id, [1, 0]],
-      [b.id, [1, 0]],
-      [c.id, [0, 1]],
-      [d.id, [0, 1]]
+    const base = {
+      records: entries,
+      links: adjacency(edges),
+      terms: ['violet', 'launch'],
+      scope: 'tests',
+      now: Date.now(),
+      maxHops: 2,
+      graphDecay: 0.3,
+      includeSuperseded: false
+    };
+    const dense = new Map([a, b, c, d].map((e, i) => [e.id, i < 2 ? 0.9 : 0] as const));
+    const words = new Map([
+      [a.id, 1],
+      [b.id, 1]
     ]);
-    const index = new MetaIndex(entries, edges, vectors);
-    const hits = index.rank(
-      { ...input, strategy: 'fusion' },
-      new Map([
-        [a.id, 1],
-        [b.id, 1]
-      ]),
-      { records: vectors, query: [1, 0], status: 'fixture' }
-    );
-    assert.equal(hits[0]?.id, a.id);
-    assert.ok(hits.find((h) => h.id === c.id)!.score < 0.3);
-    for (const h of hits) {
-      assert.equal(new Set(h.path).size, h.path.length);
-      assert.ok(h.path.length <= 3);
+    for (const evidence of [
+      { lexical: words, dense },
+      { lexical: words },
+      { lexical: new Map(), dense }
+    ]) {
+      const hits = await rank({ ...base, ...evidence });
+      assert.equal(hits[0]?.id, a.id);
+      assert.ok(hits.find((h) => h.id === c.id)!.score < 0.3);
+      for (const h of hits) {
+        assert.equal(new Set(h.path).size, h.path.length);
+        assert.ok(h.path.length <= 3);
+      }
     }
-    const off = index.rank({ ...input, strategy: 'lexical', graphDecay: 0 }, new Map([[a.id, 1]]));
+    const off = await rank({ ...base, lexical: new Map([[a.id, 1]]), graphDecay: 0 });
     assert.equal(off.length, 1);
   } finally {
     s.close();

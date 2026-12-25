@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { Findings } from './store/compact.js';
+import type { MetaPacket } from './store/evidence.js';
 
 /**
  * The shared vocabulary. Every module in this project agrees here and nowhere
@@ -133,9 +135,7 @@ export const ListScopeInputSchema = z.object({
 export type ListScopeInput = z.input<typeof ListScopeInputSchema>;
 
 export const RecallInputSchema = z.object({
-  strategy: z
-    .enum(['auto', 'meta', 'fusion', 'concept', 'lexical', 'information', 'legacy'])
-    .default('auto'),
+  strategy: z.enum(['auto', 'hybrid', 'lexical', 'legacy']).default('auto'),
   includeSuperseded: z.boolean().default(false),
   /** What the agent is about to do. Used as the query. */
   task: z.string().trim().min(1).max(2_000),
@@ -217,12 +217,12 @@ export type ImportResult = z.infer<typeof ImportResultSchema>;
 
 /** Implemented by `src/store`. The MCP layer talks only to this. */
 export interface MemoryStore {
-  recallBrief?(
-    input: RecallInput,
-    limit: number,
-    previewChars: number
-  ): Promise<ReturnType<typeof import('./store/compact.js').compactPacket>>;
-  recallMeta?(input: RecallInput): Promise<import('./store/meta.js').MetaPacket>;
+  /** The best records for a task, each with its best passage. */
+  recallFindings(input: RecallInput, limit: number): Promise<Findings>;
+  /** The same ranking, limited to records that match a query word and the filters. */
+  searchFindings(input: SearchInput): Promise<Findings>;
+  /** Whole records with scores and links, for diagnostics. */
+  recallMeta(input: RecallInput): Promise<MetaPacket>;
   write(input: WriteEntryInput): Entry;
   get(id: string): Entry | null;
   /** A scope's entries, most trusted first, with no text query involved. */

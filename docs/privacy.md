@@ -4,6 +4,16 @@
 
 The server stores memory in one local SQLite file. It sends no telemetry and calls no hosted service.
 
+The local models run with ONNX Runtime. Version 1.31.1 of its Node.js package sends data about the machine and the model to Microsoft.
+This package pins version 1.27.0, which has no telemetry client. The server also sets `ORT_DISABLE_TELEMETRY=1` for each process that loads the models.
+
+Only the setup command with `--download` uses the network. It downloads model files and sends no memory.
+
+The file `<database>.passages.sqlite` holds vectors and tokens of your text. Tokens can be turned back into the text. Protect the file like the database.
+
+On Windows, clients send queries to [the shared process](meta-memory.md#the-shared-process) through a named pipe. Only your Windows account and the administrators of the computer can send queries to it. Its log file holds errors and no records.
+With [automatic notes](automatic-notes.md), the hook also sends the messages of the user through this pipe. Its log holds IDs and times, and no text.
+
 The data can still contain private text. Protect the database with normal filesystem permissions and device encryption.
 
 ## Scopes
