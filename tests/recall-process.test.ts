@@ -123,7 +123,7 @@ test('cancellation kills a running recall worker before returning', async () => 
 test('a recall worker exits when its parent IPC channel disconnects', async () => {
   const child = spawn(
     process.execPath,
-    [fileURLToPath(new URL('../dist/mcp/recall-worker.js', import.meta.url))],
+    ['--import', 'tsx', fileURLToPath(new URL('../src/mcp/recall-worker.ts', import.meta.url))],
     {
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe', 'ipc']
