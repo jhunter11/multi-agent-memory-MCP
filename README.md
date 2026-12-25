@@ -6,7 +6,7 @@
 
 Local-first, model-agnostic memory for coding agents and local LLM systems.
 
-This repository provides persistent memory through MCP. Version 0.5.0 combines word search, passage vectors, local rerankers, and links between records. It has no hosted service, telemetry, or account.
+This repository provides persistent memory through MCP. Version 0.5.1 combines word search, passage vectors, local rerankers, and links between records. It has no hosted service, telemetry, or account.
 
 On Windows with a graphics card, [a hook](docs/automatic-notes.md) can also list fitting records next to each message, so that agents do not have to ask.
 
@@ -214,7 +214,7 @@ npm run benchmark
 npm run verify
 ```
 
-GitHub Actions runs the release gate on Windows, macOS, and Ubuntu.
+GitHub Actions runs the release gate on Windows, macOS, and Ubuntu. It also runs `npm run check:audit`, which fails when a dependency has a known weakness.
 
 ## Credits
 

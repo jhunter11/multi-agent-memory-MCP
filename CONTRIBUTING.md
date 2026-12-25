@@ -15,6 +15,12 @@ Use synthetic fixtures only. Do not commit a SQLite file, JSONL snapshot, creden
 
 Use a clear commit subject. Do not add generated attribution trailers.
 
+## Releases
+
+1. Run `npm run verify`.
+2. Run `npm run check:audit`. It asks the npm registry for known weaknesses, so it needs a network connection.
+3. Do not publish while one of the two fails.
+
 ## Pull requests
 
 Describe the behavior change and the commands that you ran. Include benchmark changes when retrieval behavior changes.

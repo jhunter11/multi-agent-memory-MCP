@@ -1,6 +1,6 @@
 {
   "name": "multi-agent-memory-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Local-first bounded multi-hop memory for MCP coding agents and local LLM hosts.",
   "keywords": [
     "mcp",
@@ -53,16 +53,17 @@
     "demo": "node dist/cli/demo.js",
     "benchmark": "node dist/cli/benchmark.js",
     "verify": "node scripts/release-gate.mjs",
+    "check:audit": "npm audit",
     "benchmark:meta": "node scripts/benchmark-meta.mjs",
     "benchmark:public": "node scripts/benchmark-public.mjs",
     "report:public": "node scripts/report-public.mjs",
     "prepare:meta": "node scripts/prepare-meta.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.0.0",
+    "@modelcontextprotocol/server": "2.3.1",
     "better-sqlite3": "12.11.1",
     "smol-toml": "1.9.0",
-    "zod": "4.5.2"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.3.1",
@@ -77,5 +78,10 @@
   "optionalDependencies": {
     "@huggingface/tokenizers": "0.3.0",
     "onnxruntime-node": "1.27.0"
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "adm-zip": "0.6.1"
+    }
   }
 }

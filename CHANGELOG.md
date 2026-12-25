@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 - 2026-12-25
+
+- Updated the packages that `npm audit` listed: `@modelcontextprotocol/server` 2.3.1, `zod` 4.6.7, `semver` 7.8.6, `adm-zip` 0.6.1, and `cross-spawn` 7.1.2 for the tests.
+- GitHub Actions checks the dependencies for known weaknesses on each push. `npm run check:audit` runs the same check.
+- [The security policy](SECURITY.md) shows the setting that a project needs when it installs the package file.
+- The tools, the ranking, and the database format did not change.
+
 ## 0.5.0 - 2026-12-25
 
 - Added [automatic notes](docs/automatic-notes.md): a hook for Claude Code and Codex on Windows. It lists up to three records that fit a message, and the agent opens the ones that it needs.

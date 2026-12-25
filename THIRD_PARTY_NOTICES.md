@@ -4,10 +4,10 @@ This project uses open-source packages under the licenses listed below.
 
 | Package                        | Version | License    | Use                                  |
 | ------------------------------ | ------- | ---------- | ------------------------------------ |
-| `@modelcontextprotocol/server` | 2.0.0   | MIT        | MCP server and stdio transport       |
+| `@modelcontextprotocol/server` | 2.3.1   | Apache-2.0 | MCP server and stdio transport       |
 | `better-sqlite3`               | 12.11.1 | MIT        | SQLite storage                       |
 | `smol-toml`                    | 1.9.0   | MIT        | Codex configuration serialization    |
-| `zod`                          | 4.5.2   | MIT        | Runtime schemas                      |
+| `zod`                          | 4.6.7   | MIT        | Runtime schemas                      |
 | `onnxruntime-node`             | 1.27.0  | MIT        | Optional local model inference       |
 | `@huggingface/tokenizers`      | 0.3.0   | Apache-2.0 | Optional text input for local models |
 
